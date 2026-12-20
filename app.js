@@ -1,4 +1,4 @@
-// Wardrobe app, built 20261221-035005 from wardrobe/app (edit those files, then run: ruby build.rb)
+// Wardrobe app, built 20261221-045413 from wardrobe/app (edit those files, then run: ruby build.rb)
 const __m = {};
 // ---- js/taxonomy.js ----
 __m['js/taxonomy.js'] = (() => {
@@ -318,6 +318,7 @@ function newItem(preset = {}) {
     favorite: false,
     status: 'active',
     retired: null,
+    fit: null,             // try-on cut-out: { cutoutId, srcId, kind, body | anchors }
     notes: '',
     ...preset,
   };
@@ -452,9 +453,10 @@ async function saveItems(items) {
 async function deleteItem(id) {
   const item = byId(id);
   if (!item) return;
-  await db.delMany('photos', item.photoIds);
-  await db.delMany('thumbs', item.photoIds);
-  item.photoIds.forEach(forgetPhotoUrls);
+  const ids = [...item.photoIds, ...(item.fit?.cutoutId ? [item.fit.cutoutId] : [])];
+  await db.delMany('photos', ids);
+  await db.delMany('thumbs', ids);
+  ids.forEach(forgetPhotoUrls);
   await db.del('items', id);
   state.items = state.items.filter(i => i.id !== id);
   state.ui.selected.delete(id);
@@ -660,7 +662,7 @@ function typesFor(groupKey) {
   return [...(g?.types || []), ...custom.filter(t => !(g?.types || []).includes(t))];
 }
 
-return { load, saveSettings, uid, todayISO, daysSince, newItem, normalize, washEveryOf, displayName, sourceLabel, addWear, removeWear, setWash, retire, restore, saveItem, saveItems, deleteItem, byId, savePhoto, deletePhotos, cachedThumbUrl, thumbUrl, fullUrl, photoBlob, resetPhotoCache, isForgotten, matchesQuery, matchesFilters, viewItems, results, costPerWear, sortItems, facetCounts, activeFilterCount, distinct, typesFor, DEFAULT_SETTINGS, state, isActive, isReady, VIEWS, FACETS, FACET, SORTS };
+return { load, saveSettings, uid, todayISO, daysSince, newItem, normalize, washEveryOf, displayName, sourceLabel, addWear, removeWear, setWash, retire, restore, markChanged, saveItem, saveItems, deleteItem, byId, savePhoto, deletePhotos, cachedThumbUrl, thumbUrl, fullUrl, photoBlob, resetPhotoCache, isForgotten, matchesQuery, matchesFilters, viewItems, results, costPerWear, sortItems, facetCounts, activeFilterCount, distinct, typesFor, DEFAULT_SETTINGS, state, isActive, isReady, VIEWS, FACETS, FACET, SORTS };
 })();
 
 // ---- js/ui.js ----
@@ -732,6 +734,10 @@ const P = {
   box: '<path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/>',
   ruler: '<rect x="2.5" y="8" width="19" height="8" rx="1.5"/><path d="M6.5 8v3M10.5 8v4M14.5 8v3M18.5 8v4"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+  shuffle: '<path d="M3 7h3.5c4.5 0 6.5 10 11 10H21M3 17h3.5c1.6 0 2.8-1.3 3.8-3M14.2 10c1-1.7 2.2-3 3.8-3H21"/><path d="M18.5 4.5 21 7l-2.5 2.5M18.5 14.5 21 17l-2.5 2.5"/>',
+  person: '<circle cx="12" cy="5" r="2.5"/><path d="M8 21v-6.5L6.5 14V9.5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2V14L16 14.5V21M12 14.5V21"/>',
+  outfit: '<path d="M9 3h6l1 3.5-2 1.2V10l4 10.5H6L10 10V7.7L8 6.5z"/>',
+  move: '<path d="M12 3v18M3 12h18M12 3 9.5 5.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/>',
 };
 function icon(name, size = 20, cls = '') {
   const span = document.createElement('span');
@@ -1263,12 +1269,174 @@ function setFlag(items, patch, message) {
 return { act, wearOn, unwear, washTo, retireFlow, restoreItems, moveFlow, setFlag };
 })();
 
+// ---- js/looks.js ----
+__m['js/looks.js'] = (() => {
+// Outfits and "me" (the body clothes are tried on). Stored on the phone next to the items.
+const db = __m['js/db.js'];
+const { state, uid, todayISO, byId, displayName, isActive, isReady, markChanged } = __m['js/store.js'];
+
+const looks = { outfits: [], me: null };
+
+async function loadLooks() {
+  looks.outfits = (await db.get('kv', 'outfits')) || [];
+  looks.me = (await db.get('kv', 'me')) || null;
+}
+async function saveOutfits() {
+  await db.put('kv', looks.outfits, 'outfits');
+  markChanged();
+}
+async function saveMe(me) {
+  me.updatedAt = Date.now();
+  looks.me = me;
+  await db.put('kv', me, 'me');
+  markChanged();
+}
+function defaultMe() {
+  return { mode: 'dummy', heightCm: 160, bust: null, waist: null, hip: null, photoId: null, points: null, auto: false, updatedAt: 0 };
+}
+const meReady = () => !!(looks.me && looks.me.heightCm && (looks.me.mode === 'dummy' || (looks.me.photoId && looks.me.points)));
+
+// ---------- slots: where each item goes in an outfit ----------
+const SLOTS = [
+  { key: 'outer', label: 'Layer', hint: 'Jacket, shrug, or a shirt worn open over a top' },
+  { key: 'top', label: 'Top' },
+  { key: 'one', label: 'Dress / one-piece', hint: 'Dress, jumpsuit, co-ord, suit, saree' },
+  { key: 'bottom', label: 'Bottom' },
+  { key: 'shoes', label: 'Footwear' },
+  { key: 'bag', label: 'Bag' },
+  { key: 'extras', label: 'Accessories', multi: true },
+  { key: 'inner', label: 'Innerwear', hint: 'Shows under sheer clothes' },
+];
+const SLOT = Object.fromEntries(SLOTS.map(s => [s.key, s]));
+
+const BAGS = new Set(['Handbag', 'Shoulder bag', 'Tote bag', 'Sling bag', 'Clutch', 'Backpack']);
+const ETH_TOP = new Set(['Kurti', 'Kurta', 'Blouse']);
+const ETH_BOTTOM = new Set(['Salwar', 'Churidar', 'Patiala', 'Sharara', 'Gharara', 'Ethnic skirt', 'Dhoti']);
+const ETH_OUTER = new Set(['Ethnic jacket', 'Nehru jacket']);
+
+function slotOf(i) {
+  const t = i.type;
+  switch (i.group) {
+    case 'outer': return 'outer';
+    case 'top': return 'top';
+    case 'dress': case 'coord': return 'one';
+    case 'bottom': return 'bottom';
+    case 'lingerie': return 'inner';
+    case 'foot': return 'shoes';
+    case 'acc': return BAGS.has(t) ? 'bag' : 'extras';
+    case 'ethnic':
+      if (ETH_TOP.has(t)) return 'top';
+      if (ETH_BOTTOM.has(t)) return 'bottom';
+      if (ETH_OUTER.has(t)) return 'outer';
+      return t === 'Dupatta' ? 'extras' : 'one';
+    case 'lounge':
+      if (['Pyjama', 'Lounge pants', 'Shorts (lounge)'].includes(t)) return 'bottom';
+      return t === 'Robe' ? 'outer' : 'one';
+    case 'active':
+      if (['Tights', 'Track pants', 'Sports shorts'].includes(t)) return 'bottom';
+      if (t === 'Track jacket') return 'outer';
+      return t === 'Swimwear' ? 'one' : 'top';
+    default: return 'extras';
+  }
+}
+
+// Items that can go in a slot, best first. A layer can also be any top (an open shirt over a tee).
+function candidates(slot) {
+  const own = i => slotOf(i) === slot;
+  return state.items
+    .filter(i => isActive(i) && (own(i) || (slot === 'outer' && slotOf(i) === 'top')))
+    .sort((a, b) => own(b) - own(a) || isReady(b) - isReady(a) || (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+function emptyPick() {
+  return { outer: null, top: null, one: null, bottom: null, shoes: null, bag: null, extras: [], inner: null };
+}
+function newOutfit(pick = emptyPick()) {
+  return { id: uid(), name: '', createdAt: Date.now(), updatedAt: Date.now(), pick, tuck: false, occasions: [], wears: 0, wearLog: [], lastWorn: '', adjust: {} };
+}
+
+// Put an item in a slot and clear what cannot be worn with it (a dress replaces top + bottom).
+function setSlot(pick, slot, id) {
+  if (slot === 'extras') {
+    const s = new Set(pick.extras);
+    if (s.has(id)) s.delete(id); else if (id) s.add(id);
+    pick.extras = [...s];
+    return;
+  }
+  pick[slot] = id || null;
+  if (id && slot === 'one') { pick.top = null; pick.bottom = null; }
+  if (id && (slot === 'top' || slot === 'bottom')) pick.one = null;
+  if (id && slot === 'outer' && pick.top === id) pick.top = null;
+  if (id && slot === 'top' && pick.outer === id) pick.outer = null;
+}
+function pickFor(item) {
+  const p = emptyPick();
+  setSlot(p, slotOf(item), item.id);
+  return p;
+}
+function pickedIds(pick) {
+  return [pick.outer, pick.top, pick.one, pick.bottom, pick.inner, pick.shoes, pick.bag, ...(pick.extras || [])].filter(Boolean);
+}
+const pickedItems = pick => pickedIds(pick).map(byId).filter(Boolean);
+function slotItemIds(pick, slot) {
+  return slot === 'extras' ? pick.extras || [] : (pick[slot] ? [pick[slot]] : []);
+}
+
+function autoName(pick) {
+  const main = [pick.one, pick.outer, pick.top, pick.bottom].map(byId).filter(Boolean).map(displayName);
+  if (!main.length) return 'Outfit';
+  return main.slice(0, 2).join(' + ') + (main.length > 2 ? ` +${main.length - 2}` : '');
+}
+const outfitName = o => (o.name && o.name.trim()) || autoName(o.pick);
+const outfitsWith = id => looks.outfits.filter(o => pickedIds(o.pick).includes(id));
+
+async function saveOutfit(o) {
+  o.updatedAt = Date.now();
+  const k = looks.outfits.findIndex(x => x.id === o.id);
+  if (k >= 0) looks.outfits[k] = o; else looks.outfits.unshift(o);
+  await saveOutfits();
+}
+async function deleteOutfit(id) {
+  looks.outfits = looks.outfits.filter(o => o.id !== id);
+  await saveOutfits();
+}
+function addOutfitWear(o, date = todayISO()) {
+  o.wears = (o.wears || 0) + 1;
+  o.wearLog = [...(o.wearLog || []), date].sort();
+  o.lastWorn = o.wearLog[o.wearLog.length - 1];
+}
+
+// A random outfit from clothes that are ready to wear. `keep` = slots not to touch.
+function shufflePick(pick, keep = new Set()) {
+  const ready = slot => candidates(slot).filter(i => isReady(i) && slotOf(i) === slot);
+  const any = list => (list.length ? list[Math.floor(Math.random() * list.length)].id : null);
+  const p = structuredClone(pick);
+  const ones = ready('one'), tops = ready('top'), bottoms = ready('bottom');
+  const keepsSeparates = keep.has('top') || keep.has('bottom');
+  const useOne = !keepsSeparates && (keep.has('one') || (ones.length && (!tops.length || !bottoms.length || Math.random() < 0.45)));
+  if (useOne) {
+    if (!keep.has('one')) setSlot(p, 'one', any(ones));
+  } else {
+    if (!keep.has('top')) setSlot(p, 'top', any(tops));
+    if (!keep.has('bottom')) setSlot(p, 'bottom', any(bottoms));
+  }
+  if (!keep.has('outer')) p.outer = Math.random() < 0.3 ? any(ready('outer')) : null;
+  if (!keep.has('shoes')) p.shoes = any(ready('shoes'));
+  if (!keep.has('bag')) p.bag = Math.random() < 0.6 ? any(ready('bag')) : null;
+  if (!keep.has('extras')) { const e = any(ready('extras')); p.extras = e && Math.random() < 0.6 ? [e] : []; }
+  return p;
+}
+
+return { loadLooks, saveOutfits, saveMe, defaultMe, slotOf, candidates, emptyPick, newOutfit, setSlot, pickFor, pickedIds, slotItemIds, autoName, saveOutfit, deleteOutfit, addOutfitWear, shufflePick, looks, meReady, SLOTS, SLOT, pickedItems, outfitName, outfitsWith };
+})();
+
 // ---- js/backup.js ----
 __m['js/backup.js'] = (() => {
 // Backup to a single .zip (details + photos) and restore from it.
 const db = __m['js/db.js'];
 const { state, load, saveSettings, todayISO, resetPhotoCache, normalize } = __m['js/store.js'];
 const { makeZip, readZip } = __m['js/zip.js'];
+const { looks, loadLooks, saveOutfits, saveMe } = __m['js/looks.js'];
 
 async function exportBackup() {
   const photos = await db.getAll('photos');
@@ -1280,6 +1448,8 @@ async function exportBackup() {
     exportedAt: new Date().toISOString(),
     settings: { ...state.settings, lastBackupAt: 0, changesSinceBackup: 0 },
     items: state.items,
+    outfits: looks.outfits,
+    me: looks.me,
     photos: photos.map(p => ({ id: p.id, itemId: p.itemId, type: p.type })),
   };
   const files = [{ name: 'wardrobe.json', data: enc.encode(JSON.stringify(manifest)) }];
@@ -1335,7 +1505,7 @@ async function importBackup(file, mode, onProgress = () => {}) {
     let thumb = await zip.read(`thumbs/${p.id}.jpg`);
     if (!thumb) thumb = full;
     await db.put('photos', { id: p.id, itemId: p.itemId, type: p.type || 'image/jpeg', data: full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength) });
-    await db.put('thumbs', { id: p.id, itemId: p.itemId, type: 'image/jpeg', data: thumb.buffer.slice(thumb.byteOffset, thumb.byteOffset + thumb.byteLength) });
+    await db.put('thumbs', { id: p.id, itemId: p.itemId, type: p.type || 'image/jpeg', data: thumb.buffer.slice(thumb.byteOffset, thumb.byteOffset + thumb.byteLength) });
     done++;
     if (done % 10 === 0) onProgress(`Restoring photos… ${done}/${metas.length}`);
   }
@@ -1348,14 +1518,640 @@ async function importBackup(file, mode, onProgress = () => {}) {
   for (const [g, list] of Object.entries(s.customTypes || {})) {
     merged.customTypes[g] = [...new Set([...(merged.customTypes[g] || []), ...list])];
   }
-  state.settings = merged;
-  await saveSettings();
+state.settings = merged;
+await saveSettings();
+// outfits: same id is updated, others are added; "you, for try-on" only if this phone has none (or replacing)
+const incoming = Array.isArray(m.outfits) ? m.outfits : [];
+if (mode === 'replace') looks.outfits = incoming;
+else {
+  const byKey = new Map(looks.outfits.map(o => [o.id, o]));
+  incoming.forEach(o => byKey.set(o.id, o));
+  looks.outfits = [...byKey.values()];
+}
+await saveOutfits();
+if (m.me && (mode === 'replace' || !looks.me)) await saveMe(m.me);
+else if (mode === 'replace' && !m.me && looks.me) { looks.me = null; await db.del('kv', 'me'); }
   resetPhotoCache();
   await load();
+  await loadLooks();
   return { items: m.items.length, photos: done, exportedAt: m.exportedAt };
 }
 
 return { exportBackup, importBackup };
+})();
+
+// ---- js/body.js ----
+__m['js/body.js'] = (() => {
+// Body points for try-on: shoulders, hips, knees and ankles (the joints), plus top of head and feet.
+// Points are stored 0..1 relative to their photo; px versions are used for drawing.
+// The same joint-based points are found on product photos (the model wearing the garment) and on you,
+// so a garment can be moved from the model's body onto yours band by band.
+
+const POINT_KEYS = ['top', 'shL', 'shR', 'hipL', 'hipR', 'ankL', 'ankR', 'feet'];
+const POINT_LABEL = {
+  top: 'Top of head', shL: 'Shoulder', shR: 'Shoulder', hipL: 'Hip (top of leg)', hipR: 'Hip (top of leg)',
+  kneeL: 'Knee', kneeR: 'Knee', ankL: 'Ankle', ankR: 'Ankle', feet: 'Soles of feet',
+};
+
+const KNEE_AT = 0.45; // knee sits about this far from hip joint to ankle
+
+// Rough guess for a person filling a photo, used before you drag the points into place.
+function defaultPoints() {
+  const p = (x, y) => ({ x, y });
+  return {
+    top: p(0.5, 0.04), feet: p(0.5, 0.97),
+    shL: p(0.36, 0.235), shR: p(0.64, 0.235),
+    hipL: p(0.43, 0.545), hipR: p(0.57, 0.545),
+    ankL: p(0.44, 0.93), ankR: p(0.56, 0.93),
+  };
+}
+
+// From on-device detection of a photo of you.
+function pointsFromML(res) {
+  const lm = res.lm;
+  if (!lm) return null;
+  const pt = k => ({ x: lm[k].x, y: lm[k].y });
+  const pair = (a, b) => { const A = pt(a), B = pt(b); return A.x <= B.x ? [A, B] : [B, A]; };
+  const [shL, shR] = pair(11, 12);
+  const [hipL, hipR] = pair(23, 24);
+  const [kneeL, kneeR] = pair(25, 26);
+  const [ankL, ankR] = pair(27, 28);
+  // head top and soles from the person outline
+  let top = null, bottom = null;
+  const { w, h, cats } = res;
+  for (let y = 0; y < h && top === null; y++) for (let x = 0; x < w; x++) if (cats[y * w + x] !== 0) { top = y; break; }
+  for (let y = h - 1; y >= 0 && bottom === null; y--) for (let x = 0; x < w; x++) if (cats[y * w + x] !== 0) { bottom = y; break; }
+  const footY = Math.max(...[29, 30, 31, 32].map(k => lm[k]?.y || 0));
+  const cx = (shL.x + shR.x) / 2;
+  const topY = top !== null ? top / h : Math.max(0, lm[0].y - 1.1 * ((shL.y + shR.y) / 2 - lm[0].y));
+  const feetY = bottom !== null ? Math.max(bottom / h, footY) : footY;
+  return { top: { x: cx, y: topY }, feet: { x: cx, y: Math.min(1, feetY) }, shL, shR, hipL, hipR, kneeL, kneeR, ankL, ankR };
+}
+
+// Model's body points on a product photo, cropped to the cut-out. crop = {x, y, w, h} as 0..1 of the photo.
+function garmentPointsFromML(lm, crop) {
+  if (!lm) return null;
+  const to = k => ({ x: (lm[k].x - crop.x) / crop.w, y: (lm[k].y - crop.y) / crop.h });
+  const pair = (a, b) => { const A = to(a), B = to(b); return A.x <= B.x ? [A, B] : [B, A]; };
+  const out = {};
+  [out.shL, out.shR] = pair(11, 12);
+  [out.hipL, out.hipR] = pair(23, 24);
+  [out.kneeL, out.kneeR] = pair(25, 26);
+  [out.ankL, out.ankR] = pair(27, 28);
+  return out;
+}
+
+const toPx = (pts, W, H) => Object.fromEntries(Object.entries(pts).map(([k, p]) => [k, { x: p.x * W, y: p.y * H }]));
+
+// Horizontal bands: [{ key, y, cx, hw }] at shoulders, hips, knees, ankles. Missing knees are filled in.
+function levels(px) {
+  const lv = (key, a, b) => ({ key, y: (a.y + b.y) / 2, cx: (a.x + b.x) / 2, hw: Math.max(1, Math.abs(b.x - a.x) / 2) });
+  const out = [];
+  if (px.shL && px.shR) out.push(lv('sh', px.shL, px.shR));
+  if (px.hipL && px.hipR) out.push(lv('hip', px.hipL, px.hipR));
+  let knee = px.kneeL && px.kneeR ? lv('knee', px.kneeL, px.kneeR) : null;
+  const ank = px.ankL && px.ankR ? lv('ank', px.ankL, px.ankR) : null;
+  const hip = out.find(l => l.key === 'hip');
+  if (!knee && hip && ank) knee = { key: 'knee', y: hip.y + KNEE_AT * (ank.y - hip.y), cx: hip.cx + KNEE_AT * (ank.cx - hip.cx), hw: hip.hw + KNEE_AT * (ank.hw - hip.hw) };
+  if (knee) out.push(knee);
+  if (ank) out.push(ank);
+  // keep them in order from top to bottom
+  const clean = [];
+  for (const l of out) if (!clean.length || l.y > clean[clean.length - 1].y + 2) clean.push(l);
+  return clean;
+}
+
+// Useful body lines (px) derived from the joints.
+function bodyLines(px, me) {
+  const L = levels(px);
+  const get = k => L.find(l => l.key === k);
+  const sh = get('sh'), hip = get('hip');
+  const top = px.top?.y ?? sh.y - (hip.y - sh.y) * 0.6;
+  const feet = px.feet?.y ?? (get('ank')?.y || hip.y * 1.8);
+  const H = feet - top;
+  const pxcm = me?.heightCm ? H / me.heightCm : H / 160;
+  const waistY = sh.y + 0.58 * (hip.y - sh.y);
+  const cx = sh.cx + 0.58 * (hip.cx - sh.cx);
+  // visible half-widths (front view) from measurements if known, else typical proportions
+  const halfFromCirc = (c, k) => (c / k) * pxcm / 2;
+  const waistHW = me?.waist ? halfFromCirc(me.waist, 2.8) : hip.hw * 1.32;
+  const hipHW = me?.hip ? halfFromCirc(me.hip, 2.85) : hip.hw * 1.85;
+  return {
+    L, top, feet, H, pxcm,
+    shoulder: { y: sh.y, cx: sh.cx, hw: sh.hw / 0.83 },
+    bust: { y: sh.y + 0.33 * (hip.y - sh.y), cx: sh.cx },
+    waist: { y: waistY, cx, hw: waistHW },
+    hip: { y: hip.y - 0.05 * (hip.y - sh.y), cx: hip.cx, hw: hipHW },
+    knee: get('knee'), ank: get('ank'),
+    eyes: { y: top + 0.066 * H, cx: px.top?.x ?? sh.cx },
+    neck: { y: sh.y - 0.035 * H, cx: sh.cx },
+  };
+}
+
+// ---------- the dummy: a simple mannequin drawn from your height and measurements ----------
+function dummy(me) {
+  const W = 600, Hc = 1200, top = 40, Hb = 1125, cx = W / 2;
+  const hcm = me.heightCm || 160;
+  const pxcm = Hb / hcm;
+  const B = me.bust || 86, Wa = me.waist || 70, Hp = me.hip || 94;
+  const S = 0.225 * hcm;                       // shoulder width, cm
+  const cm = v => v * pxcm;
+  const Y = f => top + f * Hb;
+  const bustHW = cm(B / 2.75 / 2), waistHW = cm(Wa / 2.8 / 2), hipHW = cm(Hp / 2.85 / 2);
+  const shJ = cm(S / 2 * 0.83), hipJ = hipHW * 0.52;
+  const pts = {
+    top: { x: cx, y: top }, feet: { x: cx, y: top + Hb },
+    shL: { x: cx - shJ, y: Y(0.19) }, shR: { x: cx + shJ, y: Y(0.19) },
+    hipL: { x: cx - hipJ, y: Y(0.52) }, hipR: { x: cx + hipJ, y: Y(0.52) },
+    kneeL: { x: cx - hipJ * 0.92, y: Y(0.715) }, kneeR: { x: cx + hipJ * 0.92, y: Y(0.715) },
+    ankL: { x: cx - hipJ * 0.8, y: Y(0.955) }, ankR: { x: cx + hipJ * 0.8, y: Y(0.955) },
+  };
+  function draw(ctx) {
+    const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    const fill = dark ? '#6d6259' : '#ddd4c9', edge = dark ? '#8a7e73' : '#b9ab9b';
+    ctx.save();
+    ctx.fillStyle = fill; ctx.strokeStyle = edge; ctx.lineWidth = 2; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    // arms (behind the body)
+    const arm = side => {
+      const s = side;
+      ctx.beginPath();
+      ctx.moveTo(cx + s * cm(S / 2 - 2.5), Y(0.2));
+      ctx.lineTo(cx + s * (waistHW + cm(7.5)), Y(0.39));
+      ctx.lineTo(cx + s * (hipHW + cm(5.5)), Y(0.53));
+      ctx.lineWidth = cm(7.5); ctx.strokeStyle = edge; ctx.stroke();
+      ctx.lineWidth = cm(7.5) - 3; ctx.strokeStyle = fill; ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(cx + s * (hipHW + cm(5.8)), Y(0.565), cm(3.6), cm(5.2), 0, 0, Math.PI * 2);
+      ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = edge; ctx.stroke();
+    };
+    arm(-1); arm(1);
+    ctx.lineWidth = 2; ctx.strokeStyle = edge;
+    // legs
+    const leg = s => {
+      const outer = [[0.50, hipHW], [0.60, hipHW * 0.93], [0.715, hipJ * 0.92 + cm(5.6)], [0.80, hipJ * 0.88 + cm(6)], [0.955, hipJ * 0.8 + cm(3.4)]];
+      const inner = [[0.955, hipJ * 0.8 - cm(3.2)], [0.80, hipJ * 0.88 - cm(5)], [0.715, hipJ * 0.92 - cm(4.6)], [0.60, cm(1.2)], [0.535, cm(0.3)]];
+      const ptsL = [...outer, ...inner].map(([f, x]) => [cx + s * x, Y(f)]);
+      smoothShape(ctx, ptsL);
+      ctx.fill(); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(cx + s * (hipJ * 0.8 + cm(1.5)), Y(0.985), cm(5.5), cm(2.6), 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    };
+    leg(-1); leg(1);
+    // torso
+    const side = [[0.165, cm(5.5)], [0.185, cm(S / 2 - 1)], [0.215, cm(S / 2)], [0.245, bustHW * 0.97], [0.28, bustHW], [0.315, (bustHW + waistHW) / 2],
+      [0.385, waistHW], [0.45, (waistHW + hipHW) / 2 + cm(1)], [0.50, hipHW], [0.535, hipHW * 0.96]];
+    const right = side.map(([f, x]) => [cx + x, Y(f)]);
+    const left = side.slice().reverse().map(([f, x]) => [cx - x, Y(f)]);
+    smoothShape(ctx, [...right, [cx, Y(0.545)], ...left]);
+    ctx.fill(); ctx.stroke();
+    // neck and head
+    ctx.beginPath(); ctx.rect(cx - cm(5), Y(0.11), cm(10), Y(0.175) - Y(0.11)); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(cx, top + 0.064 * Hb, cm(7.6), 0.064 * Hb, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+  return { W, H: Hc, px: pts, draw };
+}
+
+function smoothShape(ctx, pts) {
+  ctx.beginPath();
+  const n = pts.length;
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  let m = mid(pts[n - 1], pts[0]);
+  ctx.moveTo(m[0], m[1]);
+  for (let i = 0; i < n; i++) {
+    const p = pts[i], q = pts[(i + 1) % n];
+    m = mid(p, q);
+    ctx.quadraticCurveTo(p[0], p[1], m[0], m[1]);
+  }
+  ctx.closePath();
+}
+
+return { defaultPoints, pointsFromML, garmentPointsFromML, levels, bodyLines, dummy, POINT_KEYS, POINT_LABEL, toPx };
+})();
+
+// ---- js/ml.js ----
+__m['js/ml.js'] = (() => {
+// Optional on-device detection (Google MediaPipe, free): finds the clothes and the body points in a photo.
+// The model files (about 30 MB) are downloaded once from the internet. Photos are processed on this phone
+// and never uploaded.
+const { state, saveSettings } = __m['js/store.js'];
+const { confirmDialog } = __m['js/ui.js'];
+
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
+const SEG_MODEL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite';
+const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task';
+
+// Segmentation classes.
+const CAT = { background: 0, hair: 1, skin: 2, face: 3, clothes: 4, other: 5 };
+
+let ready = null;
+
+const mlAllowed = () => !!state.settings.mlOk;
+
+// Ask once before downloading anything.
+async function askML() {
+  if (mlAllowed()) return true;
+  const ok = await confirmDialog(
+    'To find the clothes and body points by itself, the app downloads a free detection model from Google (about 30 MB, once). Your photos stay on this phone and are never uploaded. Without it you can do everything by hand.',
+    { title: 'Use automatic detection?', ok: 'Download & use', cancel: 'Not now' });
+  if (!ok) return false;
+  state.settings.mlOk = true;
+  await saveSettings();
+  return true;
+}
+
+function loadML() {
+  if (!ready) {
+    ready = (async () => {
+      const url = MP + '/vision_bundle.mjs';
+      const mp = await import(url);
+      const files = await mp.FilesetResolver.forVisionTasks(MP + '/wasm');
+      const [seg, pose] = await Promise.all([
+        mp.ImageSegmenter.createFromOptions(files, {
+          baseOptions: { modelAssetPath: SEG_MODEL, delegate: 'CPU' },
+          runningMode: 'IMAGE', outputCategoryMask: true, outputConfidenceMasks: false,
+        }),
+        mp.PoseLandmarker.createFromOptions(files, {
+          baseOptions: { modelAssetPath: POSE_MODEL, delegate: 'CPU' },
+          runningMode: 'IMAGE', numPoses: 1,
+        }),
+      ]);
+      return { seg, pose };
+    })().catch(e => { ready = null; throw e; });
+  }
+  return ready;
+}
+
+// -> { w, h, cats: Uint8Array (w*h class per pixel), lm: [{x, y, visibility}] in 0..1 of the image, or null }
+async function analyse(img) {
+  const { seg, pose } = await loadML();
+  const r = seg.segment(img);
+  const m = r.categoryMask;
+  const out = { w: m.width, h: m.height, cats: m.getAsUint8Array().slice(), lm: null };
+  m.close();
+  if (r.close) r.close();
+  const p = pose.detect(img);
+  const lm = p.landmarks && p.landmarks[0];
+  if (lm && lm[11] && lm[12] && (lm[11].visibility ?? 1) > 0.4 && (lm[12].visibility ?? 1) > 0.4) out.lm = lm.map(l => ({ x: l.x, y: l.y, v: l.visibility ?? 1 }));
+  return out;
+}
+
+return { askML, loadML, analyse, CAT, mlAllowed };
+})();
+
+// ---- js/tryon.js ----
+__m['js/tryon.js'] = (() => {
+// Draws an outfit on you (your photo or the dummy). Each cut-out garment is moved from the model's body
+// onto yours band by band (shoulders, hips, knees, ankles), then its hem is put where the garment's real
+// length in cm says it should end on you.
+const { fullUrl, displayName } = __m['js/store.js'];
+const { slotOf } = __m['js/looks.js'];
+const { toPx, levels, bodyLines, dummy } = __m['js/body.js'];
+
+const imgCache = new Map();
+function loadImage(id) {
+  if (!imgCache.has(id)) {
+    imgCache.set(id, fullUrl(id).then(u => {
+      if (!u) throw new Error('missing photo');
+      const im = new Image();
+      im.src = u;
+      return im.decode().then(() => im);
+    }).catch(e => { imgCache.delete(id); throw e; }));
+  }
+  return imgCache.get(id);
+}
+const forgetImage = id => imgCache.delete(id);
+
+const ORDER = ['shoes', 'inner', 'bottom', 'top', 'one', 'outer', 'bag', 'extras'];
+const TUCKED = ['shoes', 'inner', 'top', 'bottom', 'one', 'outer', 'bag', 'extras'];
+const MAX_H = 1400;
+
+// The body to dress: your photo (with its points) or the dummy.
+async function prepareBase(me) {
+  if (me.mode === 'photo' && me.photoId && me.points) {
+    const img = await loadImage(me.photoId);
+    const s = Math.min(1, MAX_H / img.naturalHeight);
+    const W = Math.round(img.naturalWidth * s), H = Math.round(img.naturalHeight * s);
+    return { W, H, px: toPx(me.points, W, H), draw: ctx => ctx.drawImage(img, 0, 0, W, H), photo: true };
+  }
+  const d = dummy(me);
+  return { W: d.W, H: d.H, px: d.px, draw: d.draw, photo: false };
+}
+
+// Turn each picked item into a positioned layer. Returns { layers, missing, notes }.
+async function buildLayers(base, me, items, tuck, cache = new Map()) {
+  const lines = bodyLines(base.px, me);
+  const order = tuck ? TUCKED : ORDER;
+  const sorted = items.slice().sort((a, b) => order.indexOf(slotOf(a)) - order.indexOf(slotOf(b)));
+  const layers = [], missing = [], notes = [];
+  for (const item of sorted) {
+    if (!item.fit?.cutoutId) { missing.push(item); continue; }
+    let img;
+    try { img = await loadImage(item.fit.cutoutId); } catch { missing.push(item); continue; }
+    const key = item.id + ":" + item.fit.cutoutId + ":" + (item.fit.at || 0);
+    const layer = cache.get(key) || place(item, img, lines, me);
+    if (layer) cache.set(key, layer);
+    if (!layer) { missing.push(item); continue; }
+    layers.push(layer);
+    notes.push(...layer.notes);
+  }
+  return { layers, missing, notes, lines };
+}
+
+function place(item, img, lines, me) {
+  const fit = item.fit;
+  const slot = slotOf(item);
+  const sw = img.naturalWidth, sh = img.naturalHeight;
+  if (fit.kind === 'feet' || fit.kind === 'free' || slot === 'shoes' || slot === 'bag' || slot === 'extras') {
+    if (fit.kind !== 'body') return placeFree(item, img, lines, slot);
+  }
+  let S, T;
+  if (fit.kind === 'body' && fit.body) {
+    const src = levels(toPx(fit.body, sw, sh));
+    const keys = new Set(src.map(l => l.key));
+    T = lines.L.filter(l => keys.has(l.key));
+    const tk = new Set(T.map(l => l.key));
+    S = src.filter(l => tk.has(l.key));
+  } else if (fit.anchors) {
+    const { a, b, line } = fit.anchors;
+    const A = { x: a.x * sw, y: a.y * sh }, B = { x: b.x * sw, y: b.y * sh };
+    const tgt = anchorTarget(line, lines, item);
+    const s = (tgt.hw * 2) / Math.max(4, Math.hypot(B.x - A.x, B.y - A.y));
+    const mid = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+    T = lines.L;
+    S = T.map(l => ({ key: l.key, y: mid.y + (l.y - tgt.y) / s, cx: mid.x + (l.cx - tgt.cx) / s, hw: l.hw / s }));
+  } else return null;
+  if (!S.length || S.length !== T.length) return null;
+
+  let mapY = makeMapY(S, T);
+  const notes = [];
+  // Length from measurements: put the hem where it really ends on you.
+  const len = lengthCm(item);
+  const anchorY = slot === 'bottom' ? waistbandY(item, lines) : lines.shoulder.y - 3 * lines.pxcm;
+  const hem0 = mapY(sh);
+  let lengthUsed = false;
+  if (len && hem0 > anchorY + 10) {
+    const k = (len * lines.pxcm) / (hem0 - anchorY);
+    if (k > 0.72 && k < 1.4) {
+      const f0 = mapY;
+      mapY = y => anchorY + (f0(y) - anchorY) * k;
+      lengthUsed = true;
+    }
+  }
+  const hem = mapY(sh);
+  const where = hemWords(slot, hem, lines);
+  if (where) notes.push({ id: item.id, text: `${displayName(item)}: ${lengthUsed ? `${len} cm long, ends` : 'ends about'} ${where}` });
+  notes.push(...fitNotes(item, me));
+
+  const k0 = T[0].hw / S[0].hw;
+  const strips = [];
+  const step = Math.max(1, Math.round(sh / 450));
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (let y = 0; y < sh; y += step) {
+    const y1 = Math.min(sh, y + step), ym = (y + y1) / 2;
+    const t0 = mapY(y), t1 = mapY(y1), tm = mapY(ym);
+    const sCx = lerpLv(S, ym, 'cx'), sHw = lerpLv(S, ym, 'hw');
+    const tCx = lerpLv(T, tm, 'cx'), tHw = lerpLv(T, tm, 'hw');
+    const kx = Math.min(k0 * 1.45, Math.max(k0 * 0.7, tHw / sHw));
+    const dx = tCx - sCx * kx;
+    const r = [0, y, sw, y1 - y, dx, t0, sw * kx, t1 - t0 + 0.75];
+    strips.push(r);
+    minX = Math.min(minX, dx); maxX = Math.max(maxX, dx + sw * kx);
+    minY = Math.min(minY, t0); maxY = Math.max(maxY, t0 + r[7]);
+  }
+  const w = Math.ceil(maxX - minX), h = Math.ceil(maxY - minY);
+  if (!(w > 2 && h > 2) || w > 6000 || h > 6000) return null;
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  for (const [sx, sy, sW, sH, dx, dy, dW, dH] of strips) ctx.drawImage(img, sx, sy, sW, sH, dx - minX, dy - minY, dW, dH);
+  return { id: item.id, item, canvas: c, x: minX, y: minY, w, h, notes };
+}
+
+function makeMapY(S, T) {
+  const n = S.length;
+  if (n === 1) { const k = T[0].hw / S[0].hw; return y => T[0].y + (y - S[0].y) * k; }
+  return y => {
+    let i = 0;
+    while (i < n - 2 && y > S[i + 1].y) i++;
+    const a = S[i], b = S[i + 1], A = T[i], B = T[i + 1];
+    return A.y + (y - a.y) * (B.y - A.y) / (b.y - a.y);
+  };
+}
+function lerpLv(L, y, key) {
+  if (L.length === 1 || y <= L[0].y) return L[0][key];
+  const last = L[L.length - 1];
+  if (y >= last.y) return last[key];
+  let i = 0;
+  while (y > L[i + 1].y) i++;
+  const t = (y - L[i].y) / (L[i + 1].y - L[i].y);
+  return L[i][key] + t * (L[i + 1][key] - L[i][key]);
+}
+
+function anchorTarget(line, lines, item) {
+  if (line === 'waist') return { y: waistbandY(item, lines), cx: lines.waist.cx, hw: lines.waist.hw };
+  if (line === 'hips') return lines.hip;
+  if (line === 'bust') return { y: lines.bust.y - 0.12 * (lines.bust.y - lines.shoulder.y), cx: lines.shoulder.cx, hw: lines.shoulder.hw * 0.86 };
+  return lines.shoulder;
+}
+function waistbandY(item, lines) {
+  const drop = { High: 0, Mid: 0.3, Low: 0.6 }[item.attrs?.rise] ?? 0.15;
+  return lines.waist.y + drop * (lines.hip.y - lines.waist.y);
+}
+function lengthCm(item) {
+  const m = item.measurements || {};
+  const v = slotOf(item) === 'bottom' ? m.outseam : m.length;
+  return v > 0 ? v : null;
+}
+
+function hemWords(slot, y, B) {
+  if (!B.knee || !B.ank) return '';
+  const { waist, hip, knee, ank, feet, H } = B;
+  if (slot === 'top' || slot === 'outer' || slot === 'inner') {
+    if (y < waist.y + 0.02 * H) return 'at your waist (cropped)';
+    if (y < hip.y + 0.02 * H) return 'at your hips';
+    if (y < hip.y + 0.35 * (knee.y - hip.y)) return 'at the top of your thighs';
+    if (y < knee.y - 0.03 * H) return 'at mid-thigh';
+    return 'near your knees';
+  }
+  if (y < hip.y + 0.3 * (knee.y - hip.y)) return 'very high on the thigh';
+  if (y < hip.y + 0.65 * (knee.y - hip.y)) return 'at mid-thigh';
+  if (y < knee.y - 0.025 * H) return 'above the knee';
+  if (y < knee.y + 0.03 * H) return 'at the knee';
+  if (y < knee.y + 0.55 * (ank.y - knee.y)) return 'below the knee (midi)';
+  if (y < ank.y - 0.015 * H) return 'at mid-calf';
+  if (y < feet - 0.01 * H) return 'at the ankle';
+  return 'at the floor';
+}
+
+// Compare garment measurements with yours (both are circumferences in cm).
+function fitNotes(item, me) {
+  const m = item.measurements || {};
+  const out = [];
+  const pairs = [['chest', 'bust', 'Bust'], ['waist', 'waist', 'Waist'], ['hip', 'hip', 'Hip']];
+  for (const [gk, bk, label] of pairs) {
+    const g = m[gk], b = me?.[bk];
+    if (!(g > 0 && b > 0)) continue;
+    if (slotOf(item) === 'bottom' && gk === 'chest') continue;
+    const ease = g - b;
+const word = ease < -8 ? 'much smaller than you: only if the fabric is very stretchy'
+  : ease < -2 ? 'smaller than you: fits only if stretchy'
+    : ease < 4 ? 'close fit' : ease < 12 ? 'regular fit' : 'loose';
+    out.push({ id: item.id, text: `${displayName(item)}: ${label.toLowerCase()} ${g} cm vs your ${b} cm (${word})`, warn: ease < -2 });
+  }
+  return out;
+}
+
+// Accessories, bags and shoes without body points: placed at a sensible spot at a typical size.
+const FREE = {
+  Sunglasses: { at: 'eyes', w: 14 }, Earrings: { at: 'eyes', w: 16, dy: 7 }, Necklace: { at: 'neck', w: 15 },
+  'Jewellery set': { at: 'neck', w: 18 }, Belt: { at: 'waist', w: 0 }, Watch: { at: 'wrist', w: 5 },
+  Bracelet: { at: 'wrist', w: 6 }, Bangles: { at: 'wrist', w: 7 }, 'Cap / Hat': { at: 'head', w: 24 },
+  'Hair accessory': { at: 'head', w: 8 }, 'Scarf / Stole': { at: 'neck', w: 38 }, Dupatta: { at: 'neck', w: 48 },
+  Tie: { at: 'neck', w: 9 }, 'Waist adjuster': { at: 'waist', w: 4 }, Ring: { at: 'wrist', w: 2.5 },
+};
+function placeFree(item, img, B, slot) {
+  const sw = img.naturalWidth, sh = img.naturalHeight, P = B.pxcm, H = B.H;
+  let w, x, y; // centre-based
+  if (slot === 'shoes') {
+    w = 2 * (B.ank?.hw || 6 * P) + 16 * P;
+    const h = w * sh / sw;
+    x = B.ank?.cx ?? B.shoulder.cx;
+    y = B.feet - h / 2 + 0.004 * H;
+  } else if (slot === 'bag') {
+    w = 26 * P;
+    const h = w * sh / sw;
+    x = B.hip.cx + B.hip.hw + w * 0.32;
+    y = B.hip.y + h * 0.1;
+  } else {
+    const d = FREE[item.type] || { at: 'side', w: 12 };
+    w = (d.w || (B.waist.hw * 2.15 / P)) * P;
+    const h = w * sh / sw;
+    const at = {
+      eyes: [B.eyes.cx, B.eyes.y + (d.dy || 0) * P], head: [B.eyes.cx, B.top + h * 0.35], neck: [B.neck.cx, B.neck.y + h / 2],
+      waist: [B.waist.cx, B.waist.y], wrist: [B.hip.cx + B.hip.hw + 4 * P, B.hip.y + 0.03 * H],
+      side: [B.shoulder.cx + B.shoulder.hw + w * 0.8, B.bust.y],
+    }[d.at];
+    [x, y] = at;
+  }
+  const h = w * sh / sw;
+  const c = document.createElement('canvas');
+  c.width = Math.max(2, Math.round(w)); c.height = Math.max(2, Math.round(h));
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return { id: item.id, item, canvas: c, x: x - w / 2, y: y - h / 2, w: c.width, h: c.height, notes: [] };
+}
+
+// Draw everything. adjust = { [itemId]: { dx, dy, s } } in units of body height. Returns hit boxes.
+function composite(ctx, base, layers, adjust = {}, H = 1, selected = null) {
+  ctx.clearRect(0, 0, base.W, base.H);
+  base.draw(ctx);
+  const boxes = [];
+  for (const L of layers) {
+    const a = adjust[L.id] || { dx: 0, dy: 0, s: 1 };
+    const cx = L.x + L.w / 2 + a.dx * H, cy = L.y + L.h / 2 + a.dy * H, s = a.s || 1;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(s, s);
+    ctx.drawImage(L.canvas, -L.w / 2, -L.h / 2);
+    if (selected === L.id) {
+      ctx.setLineDash([10 / s, 7 / s]);
+      ctx.lineWidth = 3 / s;
+      ctx.strokeStyle = '#7b3f61';
+      ctx.strokeRect(-L.w / 2, -L.h / 2, L.w, L.h);
+    }
+    ctx.restore();
+    boxes.push({ id: L.id, cx, cy, s, L });
+  }
+  return boxes;
+}
+
+// Which layer is under a point? The top-most one drawn there; failing that (a tap inside a bag's strap loop),
+// the smallest piece whose outline box contains the point.
+function hitTest(boxes, x, y) {
+  let inside = null;
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    const { cx, cy, s, L } = boxes[i];
+    const lx = (x - cx) / s + L.w / 2, ly = (y - cy) / s + L.h / 2;
+    if (lx < 0 || ly < 0 || lx >= L.w || ly >= L.h) continue;
+    if (!inside || L.w * L.h * s * s < inside.L.w * inside.L.h * inside.s * inside.s) inside = boxes[i];
+    try {
+      const a = L.canvas.getContext('2d').getImageData(Math.floor(lx), Math.floor(ly), 1, 1).data[3];
+      if (a > 20) return boxes[i];
+    } catch { return boxes[i]; }
+  }
+  return inside;
+}
+
+return { loadImage, prepareBase, buildLayers, composite, hitTest, forgetImage };
+})();
+
+// ---- js/points.js ----
+__m['js/points.js'] = (() => {
+// Draggable dots over a picture, e.g. shoulders and hips. Points are { key: {x, y} } in 0..1 of the picture.
+const { h } = __m['js/ui.js'];
+
+function pointEditor({ src, points, labels = {}, pairs = [], onChange, min = 0, max = 1 }) {
+  const img = h('img', { class: 'pe-img', alt: '', src, draggable: 'false' });
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'pe-lines');
+  svg.setAttribute('viewBox', '0 0 100 100');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  const wrap = h('div', { class: 'pe' }, img, svg);
+  const setAr = () => { if (img.naturalWidth) wrap.style.setProperty('--ar', (img.naturalWidth / img.naturalHeight).toFixed(3)); };
+  img.addEventListener('load', setAr);
+  setAr();
+  const dots = {};
+
+  function drawLines() {
+    svg.replaceChildren(...pairs.filter(([a, b]) => points[a] && points[b]).map(([a, b]) => {
+      const l = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      l.setAttribute('x1', points[a].x * 100); l.setAttribute('y1', points[a].y * 100);
+      l.setAttribute('x2', points[b].x * 100); l.setAttribute('y2', points[b].y * 100);
+      return l;
+    }));
+  }
+  function placeDot(k) {
+    const p = points[k], d = dots[k];
+    const visible = p.x >= -0.02 && p.x <= 1.02 && p.y >= -0.02 && p.y <= 1.02;
+    d.hidden = !visible;
+    d.classList.toggle('left', p.x < 0.5);
+    d.style.left = p.x * 100 + '%';
+    d.style.top = p.y * 100 + '%';
+  }
+  for (const k of Object.keys(points)) {
+    const d = h('button', { class: 'pe-dot', type: 'button', 'aria-label': labels[k] || k }, h('span', { class: 'pe-tag' }, labels[k] || k));
+    dots[k] = d;
+    wrap.append(d);
+    placeDot(k);
+    d.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      try { d.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+      d.classList.add('drag');
+      const move = ev => {
+        const r = wrap.getBoundingClientRect();
+        points[k] = {
+          x: Math.min(max, Math.max(min, (ev.clientX - r.left) / r.width)),
+          y: Math.min(max, Math.max(min, (ev.clientY - r.top) / r.height)),
+        };
+        placeDot(k);
+        drawLines();
+      };
+      const up = () => {
+        d.classList.remove('drag');
+        d.removeEventListener('pointermove', move);
+        d.removeEventListener('pointerup', up);
+        d.removeEventListener('pointercancel', up);
+        onChange && onChange(points);
+      };
+      d.addEventListener('pointermove', move);
+      d.addEventListener('pointerup', up);
+      d.addEventListener('pointercancel', up);
+    });
+  }
+  drawLines();
+  wrap.setPoints = p => { Object.assign(points, p); Object.keys(dots).forEach(placeDot); drawLines(); };
+  return wrap;
+}
+
+return { pointEditor };
 })();
 
 // ---- js/views/closet.js ----
@@ -1695,8 +2491,9 @@ __m['js/views/item.js'] = (() => {
 // Item detail: photos, wear & wash, flags, location, details, purchase, find-online, history.
 const { state, byId, displayName, sourceLabel, washEveryOf, costPerWear, saveItem, deleteItem, newItem, fullUrl, photoBlob, todayISO, savePhoto, uid, distinct } = __m['js/store.js'];
 const { GROUP, ATTRS, MEASURES, WASH_STATES, siteFromUrl } = __m['js/taxonomy.js'];
-const { h, mount, icon, navigate, goBack, openSheet, confirmDialog, choose, askText, toast, swatch, fmtDate, relDays, money, fromCm, plural, refresh } = __m['js/ui.js'];
+const { h, mount, icon, navigate, goBack, openSheet, confirmDialog, choose, askText, toast, swatch, fmtDate, relDays, money, fromCm, plural, refresh, thumbEl } = __m['js/ui.js'];
 const { wearOn, unwear, washTo, retireFlow, restoreItems, moveFlow, act } = __m['js/actions.js'];
+const { outfitsWith, outfitName, pickedItems } = __m['js/looks.js'];
 
 function renderItem(root, id) {
   const i = byId(id);
@@ -1722,6 +2519,7 @@ function renderItem(root, id) {
       h('div', { class: 'banner-text' }, h('strong', {}, `Retired: ${i.retired?.reason || ''}`), h('span', {}, [i.retired?.date && fmtDate(i.retired.date), i.retired?.note].filter(Boolean).join(' · '))),
       h('div', { class: 'banner-actions' }, h('button', { class: 'btn small primary', type: 'button', onclick: () => restoreItems([i]) }, 'Restore'))) : null,
     retired ? null : wearCard(i),
+    retired ? null : tryCard(i),
     retired ? null : flagsCard(i),
     locationCard(i),
     detailsCard(i),
@@ -1815,6 +2613,25 @@ async function pickDate(i) {
     ],
     onClose: () => { if (picked) wearOn([i], picked); },
   });
+}
+
+// Try-on: view this item on you inside an outfit, and the outfits it is already part of.
+function tryCard(i) {
+  const fits = !!i.fit?.cutoutId;
+  const outfits = outfitsWith(i.id);
+  return h('section', { class: 'card-box try-box' },
+    h('div', { class: 'row gap8 wrap' },
+      h('button', { class: 'btn primary', type: 'button', onclick: () => navigate('#/outfit/new?item=' + encodeURIComponent(i.id)) }, icon('person', 18), 'View on me / make an outfit')),
+    h('div', { class: 'try-line' },
+      fits
+        ? h('span', { class: 'small' }, icon('check', 14), ' Ready for try-on')
+        : h('span', { class: 'small muted' }, i.photoIds.length ? 'Cut it out of its photo once to show it on you.' : 'Add a photo to try it on.'),
+      i.photoIds.length ? h('button', { class: 'link-btn small', type: 'button', onclick: () => navigate('#/fit/' + encodeURIComponent(i.id)) }, fits ? 'Redo cut-out' : 'Prepare for try-on') : null),
+    outfits.length ? h('div', { class: 'mt8' },
+      h('div', { class: 'small muted' }, `In ${plural(outfits.length, 'outfit')}`),
+      h('div', { class: 'strip' }, outfits.map(o => h('button', { class: 'mini-card', type: 'button', onclick: () => navigate('#/outfit/' + o.id) },
+        h('div', { class: 'mini-collage' }, pickedItems(o.pick).slice(0, 4).map(x => thumbEl(x, 'collage-img'))),
+        h('span', { class: 'mini-name' }, outfitName(o)))))) : null);
 }
 
 function flagsCard(i) {
@@ -1996,7 +2813,7 @@ async function moreMenu(i) {
   if (v === 'dup') {
     const copy = newItem({
       ...structuredClone(i), id: uid(), createdAt: Date.now(), name: i.name ? i.name + ' (copy)' : '',
-      photoIds: [], wears: 0, wearLog: [], lastWorn: '', favorite: false, status: 'active', retired: null,
+      photoIds: [], fit: null, wears: 0, wearLog: [], lastWorn: '', favorite: false, status: 'active', retired: null,
       wash: { state: 'clean', since: 0, auto: false, sentAt: '', washedAt: '' },
     });
     // copy photos so the two items do not share files
@@ -2482,12 +3299,12 @@ __m['js/views/insights.js'] = (() => {
 // Insights: what you own, what you forget, what you wear most, cost per wear.
 const { state, isActive, isReady, isForgotten, displayName, costPerWear, sortItems } = __m['js/store.js'];
 const { GROUPS } = __m['js/taxonomy.js'];
-const { h, mount, navigate, thumbEl, money, plural, relDays, swatch } = __m['js/ui.js'];
+const { h, mount, icon, goBack, navigate, thumbEl, money, plural, relDays, swatch } = __m['js/ui.js'];
 
 function renderInsights(root) {
   const active = state.items.filter(isActive);
   const retired = state.items.filter(i => !isActive(i));
-  mount(root, h('header', { class: 'page-head' }, h('div', { class: 'title-row' }, h('h1', {}, 'Insights'))));
+  mount(root, h('header', { class: 'bar' }, h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Back', onclick: () => goBack('#/more') }, icon('back', 22)), h('div', { class: 'bar-title' }, 'Insights')));
   if (!active.length) {
     mount(root, h('div', { class: 'empty' }, h('div', { class: 'empty-art' }, '📊'), h('h2', {}, 'Nothing to show yet'),
       h('p', {}, 'Add a few items and mark what you wear. This page then shows what you forget, what you love, and the cost per wear.')));
@@ -2578,10 +3395,11 @@ __m['js/views/settings.js'] = (() => {
 const db = __m['js/db.js'];
 const { state, saveSettings, saveItems, resetPhotoCache } = __m['js/store.js'];
 const { GROUP } = __m['js/taxonomy.js'];
-const { h, mount, icon, choose, confirmDialog, askText, toast, chipGroup, refresh, fmtDate, plural } = __m['js/ui.js'];
+const { h, mount, icon, navigate, choose, confirmDialog, askText, toast, chipGroup, refresh, fmtDate, plural } = __m['js/ui.js'];
 const { exportBackup, importBackup } = __m['js/backup.js'];
+const { looks } = __m['js/looks.js'];
 
-const APP_VERSION = '1.0 · Phase 1';
+const APP_VERSION = '1.1 · Outfits & try-on';
 
 function renderSettings(root) {
   const s = state.settings;
@@ -2619,7 +3437,13 @@ function renderSettings(root) {
   const custom = Object.entries(s.customTypes || {}).flatMap(([g, list]) => list.map(t => ({ g, t })));
 
   mount(root, 
-    h('header', { class: 'page-head' }, h('div', { class: 'title-row' }, h('h1', {}, 'More'))),
+h('header', { class: 'page-head' }, h('div', { class: 'title-row' }, h('h1', {}, 'More'))),
+
+h('section', { class: 'card-box' },
+  h('div', { class: 'simple-list' },
+    h('button', { class: 'simple-row', type: 'button', onclick: () => navigate('#/insights') }, icon('chart', 18), h('span', { class: 'grow' }, 'Insights'), h('span', { class: 'muted small' }, 'Most and least worn, cost per wear')),
+    h('button', { class: 'simple-row', type: 'button', onclick: () => navigate('#/me') }, icon('person', 18), h('span', { class: 'grow' }, 'You, for try-on'), h('span', { class: 'muted small' }, 'Photo or dummy, measurements')),
+    h('button', { class: 'simple-row', type: 'button', onclick: () => navigate('#/outfits') }, icon('outfit', 18), h('span', { class: 'grow' }, 'Outfits'), h('span', { class: 'muted small' }, plural(looks.outfits.length, 'outfit'))))),
 
     h('section', { class: 'card-box' },
       h('h3', {}, icon('download', 18), ' Backup'),
@@ -2699,6 +3523,8 @@ async function wipe() {
   const typed = await askText({ title: 'Delete all data?', label: `This deletes ${plural(state.items.length, 'item')} and all photos from this phone and cannot be undone. Type DELETE to confirm.`, placeholder: 'DELETE', ok: 'Delete everything' });
   if (typed !== 'DELETE') { if (typed !== null) toast('Not deleted. You need to type DELETE.'); return; }
   await db.clear('items'); await db.clear('photos'); await db.clear('thumbs');
+  await db.del('kv', 'outfits'); await db.del('kv', 'me');
+  looks.outfits = []; looks.me = null;
   resetPhotoCache();
   state.items = [];
   state.ui.selected.clear();
@@ -2727,6 +3553,1109 @@ async function showStorage(el) {
 return { renderSettings };
 })();
 
+// ---- js/views/outfits.js ----
+__m['js/views/outfits.js'] = (() => {
+// Saved outfits, plus the way in to "you, for try-on".
+const { state, isReady } = __m['js/store.js'];
+const { looks, outfitName, pickedItems, meReady } = __m['js/looks.js'];
+const { h, mount, icon, navigate, thumbEl, plural, relDays, chipGroup } = __m['js/ui.js'];
+
+function renderOutfits(root) {
+  const me = looks.me;
+  let occ = state.ui.outfitOcc || null;
+  const list = h('div', { class: 'outfit-grid' });
+
+  function paint() {
+    const all = looks.outfits.slice().sort((a, b) => (b.lastWorn || '').localeCompare(a.lastWorn || '') || b.updatedAt - a.updatedAt);
+    const shown = occ ? all.filter(o => o.occasions?.includes(occ)) : all;
+    list.replaceChildren(...shown.map(card));
+    if (!all.length) {
+      list.replaceChildren(h('div', { class: 'empty' },
+        h('div', { class: 'big-emoji' }, '👗'),
+        h('h2', {}, 'No outfits yet'),
+        h('p', { class: 'muted' }, 'Put together a top, bottom, shoes and more, or a dress, and see it on you. Or open any item and tap “View on me”.'),
+        h('button', { class: 'btn primary', type: 'button', onclick: () => navigate('#/outfit/new') }, icon('plus', 18), 'Create an outfit')));
+    } else if (!shown.length) list.replaceChildren(h('p', { class: 'muted' }, 'No outfits for this occasion yet.'));
+  }
+
+  function card(o) {
+    const items = pickedItems(o.pick);
+    const ready = items.length && items.every(isReady);
+    const gone = Object.values(o.pick).flat().filter(Boolean).length - items.length;
+    return h('button', { class: 'outfit-card', type: 'button', onclick: () => navigate('#/outfit/' + o.id) },
+      h('div', { class: 'collage n' + Math.min(4, items.length) }, items.slice(0, 4).map(i => thumbEl(i, 'collage-img'))),
+      h('div', { class: 'outfit-info' },
+        h('strong', { class: 'outfit-name' }, outfitName(o)),
+        h('span', { class: 'muted small' }, [o.wears ? `Worn ${plural(o.wears, 'time')}` : 'Not worn yet', o.lastWorn && relDays(o.lastWorn)].filter(Boolean).join(' · ')),
+        ready ? h('span', { class: 'pill ok' }, 'Ready to wear') : h('span', { class: 'pill' }, gone ? 'A piece was deleted' : 'A piece needs washing')));
+  }
+
+  const occs = [...new Set(looks.outfits.flatMap(o => o.occasions || []))];
+  mount(root,
+    h('header', { class: 'page-head' },
+      h('div', { class: 'title-row' }, h('h1', {}, 'Outfits'),
+        h('button', { class: 'btn small', type: 'button', onclick: () => navigate('#/outfit/new?shuffle=1') }, icon('shuffle', 16), 'Surprise me'))),
+    h('button', { class: 'me-card', type: 'button', onclick: () => navigate('#/me') },
+      icon('person', 26),
+      h('span', { class: 'me-card-text' },
+        h('strong', {}, meReady() ? (me.mode === 'photo' ? 'Trying on: your photo' : 'Trying on: dummy') : 'Set up try-on'),
+        h('span', { class: 'muted small' }, meReady()
+          ? `${me.heightCm} cm${me.bust ? ` · ${me.bust}-${me.waist || '?'}-${me.hip || '?'}` : ''} · tap to change`
+          : 'Use your photo, or a dummy with your height and measurements')),
+      icon('back', 18, 'flip')),
+    looks.outfits.length ? h('button', { class: 'btn primary big wide', type: 'button', onclick: () => navigate('#/outfit/new') }, icon('plus', 20), 'Create an outfit') : null,
+    occs.length ? chipGroup({ options: occs, selected: occ, wrap: false, onChange: v => { occ = v; state.ui.outfitOcc = v; paint(); } }) : null,
+    list);
+  paint();
+}
+
+return { renderOutfits };
+})();
+
+// ---- js/views/outfit.js ----
+__m['js/views/outfit.js'] = (() => {
+// Outfit builder: pick a piece for each slot (layer, top, dress, bottom, shoes, bag…) and see it on you.
+const { state, byId, displayName, isReady, todayISO, thumbUrl, saveItems, addWear } = __m['js/store.js'];
+const { OCCASIONS, WASH_LABEL } = __m['js/taxonomy.js'];
+const { looks, SLOTS, slotOf, candidates, emptyPick, newOutfit, setSlot, pickFor, pickedItems, slotItemIds, outfitName, autoName, saveOutfit, deleteOutfit, addOutfitWear, shufflePick, meReady } = __m['js/looks.js'];
+const { prepareBase, buildLayers, composite, hitTest, loadImage } = __m['js/tryon.js'];
+const { h, mount, icon, navigate, goBack, toast, openSheet, confirmDialog, choose, chipGroup, thumbEl, setLeaveGuard, refresh, plural, relDays } = __m['js/ui.js'];
+
+function renderOutfit(root, id, params) {
+  const existing = id !== 'new' ? looks.outfits.find(o => o.id === id) : null;
+  if (id !== 'new' && !existing) {
+    mount(root, h('div', { class: 'empty' }, h('h2', {}, 'Outfit not found'),
+      h('button', { class: 'btn', type: 'button', onclick: () => navigate('#/outfits', { replace: true }) }, 'All outfits')));
+    return;
+  }
+  const startItem = params.get('item') ? byId(params.get('item')) : null;
+  const o = existing ? structuredClone(existing) : newOutfit(startItem ? pickFor(startItem) : emptyPick());
+  if (!existing && params.get('shuffle')) o.pick = shufflePick(o.pick);
+  const pinned = new Set(startItem ? [slotOf(startItem)] : []);
+  let dirty = false;
+  const isNew = !existing;
+  let mode = state.ui.outfitMode || 'me';           // 'me' | 'flat'
+  let adjusting = false, selected = null;
+  setLeaveGuard(() => !dirty || isNew && !pickedItems(o.pick).length || confirm('Leave without saving this outfit?'));
+
+  // ---------- canvas ----------
+  const canvas = h('canvas', { class: 'look-canvas', 'aria-label': 'Outfit preview' });
+  const ctx = canvas.getContext('2d');
+  const stage = h('div', { class: 'look-stage' }, canvas);
+  const below = h('div', { class: 'look-below' });
+  const modeSeg = h('div', { class: 'seg seg2', role: 'group', 'aria-label': 'Preview' });
+  const slotsBox = h('div', { class: 'slots' });
+  const titleEl = h('div', { class: 'bar-title' });
+  const foot = h('div', { class: 'form-foot look-foot' });
+  let base = null, boxes = [], layerCache = new Map(), baseKey = '', renderSeq = 0, last = null;
+
+  const changed = () => { dirty = true; paintTitle(); paintFoot(); draw(); paintSlots(); };
+  function paintTitle() { titleEl.textContent = (isNew ? 'New outfit' : outfitName(o)) + (dirty && !isNew ? ' •' : ''); }
+
+  function paintMode() {
+    modeSeg.replaceChildren(...[['me', 'On me', 'person'], ['flat', 'Flat lay', 'image']].map(([k, label, ic]) =>
+      h('button', { class: 'seg-btn' + (mode === k ? ' on' : ''), type: 'button', 'aria-pressed': String(mode === k), onclick: () => { mode = k; state.ui.outfitMode = k; adjusting = false; selected = null; paintMode(); draw(); } }, icon(ic, 16), label)));
+  }
+
+  async function draw() {
+    const seq = ++renderSeq;
+    const items = pickedItems(o.pick);
+    if (mode === 'flat') {
+      stage.classList.remove('adjusting');
+      await flatLay(canvas, items, o.tuck);
+      if (seq !== renderSeq) return;
+      below.replaceChildren(items.length ? h('p', { class: 'muted small' }, 'All pieces side by side. Switch to “On me” to see them worn.') : emptyHint());
+      return;
+    }
+    const me = looks.me;
+    if (!me || !meReady()) {
+      canvas.width = 600; canvas.height = 300;
+      ctx.clearRect(0, 0, 600, 300);
+      below.replaceChildren(h('div', { class: 'banner' }, icon('person', 18),
+        h('div', { class: 'banner-text' }, h('strong', {}, 'Set up “you” first'), h('span', {}, 'Use your own photo, or a dummy made from your height and measurements.')),
+        h('div', { class: 'banner-actions' }, h('button', { class: 'btn small primary', type: 'button', onclick: () => navigate('#/me') }, 'Set up'))));
+      return;
+    }
+    const key = JSON.stringify([me.mode, me.photoId, me.points, me.heightCm, me.bust, me.waist, me.hip]);
+    if (key !== baseKey) {
+      try { base = await prepareBase(me); } catch { base = null; }
+      if (seq !== renderSeq) return;
+      baseKey = key; layerCache = new Map();
+    }
+    if (!base) { below.replaceChildren(h('p', { class: 'muted' }, 'Your photo could not be opened. Set it again in “You, for try-on”.')); return; }
+    const res = await buildLayers(base, me, items, o.tuck, layerCache);
+    if (seq !== renderSeq) return;
+    last = res;
+    if (canvas.width !== base.W || canvas.height !== base.H) { canvas.width = base.W; canvas.height = base.H; }
+    boxes = composite(ctx, base, res.layers, o.adjust, res.lines.H, adjusting ? selected : null);
+    stage.classList.toggle('adjusting', adjusting);
+    paintBelow(res, items);
+  }
+
+  function paintBelow(res, items) {
+    const parts = [];
+    if (!items.length) parts.push(emptyHint());
+    if (res.missing.length) {
+      parts.push(h('div', { class: 'card-box need-cut' },
+        h('p', { class: 'small' }, h('strong', {}, plural(res.missing.length, 'piece') + ' not shown yet. '), 'Each piece needs a one-time cut-out from its photo.'),
+        h('div', { class: 'strip' }, res.missing.map(i => h('button', { class: 'mini-card', type: 'button', onclick: () => navigate('#/fit/' + i.id) },
+          thumbEl(i, 'mini-img'), h('span', { class: 'mini-name' }, 'Prepare: ' + displayName(i)))))));
+    }
+    if (res.layers.length) {
+      parts.push(h('div', { class: 'row wrap gap8' },
+        h('button', { class: 'btn small' + (adjusting ? ' primary' : ''), type: 'button', 'aria-pressed': String(adjusting), onclick: () => { adjusting = !adjusting; if (!adjusting) selected = null; draw(); } }, icon('move', 16), adjusting ? 'Done moving' : 'Move / resize'),
+        o.pick.top && o.pick.bottom ? h('button', { class: 'btn small' + (o.tuck ? ' primary' : ''), type: 'button', 'aria-pressed': String(o.tuck), onclick: () => { o.tuck = !o.tuck; changed(); } }, o.tuck ? 'Top tucked in' : 'Tuck top in') : null,
+        h('button', { class: 'btn small', type: 'button', onclick: () => navigate('#/me') }, icon('person', 16), 'Change “me”')));
+      if (adjusting) {
+        const sel = selected && res.layers.find(l => l.id === selected);
+        parts.push(h('div', { class: 'adjust-bar' },
+          sel ? h('span', { class: 'small' }, h('strong', {}, displayName(sel.item))) : h('span', { class: 'small muted' }, 'Tap a piece, then drag it. Pinch or use − / + to resize.'),
+          sel ? h('div', { class: 'row gap6' },
+            h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Smaller', onclick: () => scaleSel(1 / 1.05) }, icon('minus', 18)),
+            h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Bigger', onclick: () => scaleSel(1.05) }, icon('plus', 18)),
+            h('button', { class: 'btn small', type: 'button', onclick: () => { delete o.adjust[selected]; changed(); } }, 'Reset')) : null));
+      }
+    }
+    const notes = res.notes.filter(n => pickedItems(o.pick).some(i => i.id === n.id));
+    if (notes.length) parts.push(h('ul', { class: 'fit-notes' }, notes.map(n => h('li', { class: n.warn ? 'warn' : '' }, n.text))));
+    const unready = pickedItems(o.pick).filter(i => !isReady(i));
+    if (unready.length) parts.push(h('p', { class: 'small warn-text' }, 'Not ready to wear: ' + unready.map(i => `${displayName(i)} (${i.flags.tailor ? 'needs alteration' : i.flags.lent ? 'lent' : WASH_LABEL[i.wash.state].toLowerCase()})`).join(', ')));
+    if (base && !base.photo && res.layers.length) parts.push(h('p', { class: 'muted small' }, 'Shown on the dummy at real size. Add your photo in “Change me” to see it on you.'));
+    below.replaceChildren(...parts);
+  }
+  const emptyHint = () => h('p', { class: 'muted' }, 'Choose pieces below. Start with a dress, or a top and a bottom.');
+
+  function scaleSel(f) {
+    if (!selected) return;
+    const a = o.adjust[selected] || { dx: 0, dy: 0, s: 1 };
+    a.s = Math.min(2.5, Math.max(0.4, (a.s || 1) * f));
+    o.adjust[selected] = a;
+    changed();
+  }
+
+  // ---------- drag & pinch to adjust ----------
+  const ptrs = new Map();
+  let g = null;
+  const toCanvas = e => {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width * canvas.width, y: (e.clientY - r.top) / r.height * canvas.height, k: canvas.width / r.width };
+  };
+  canvas.addEventListener('pointerdown', e => {
+    if (!adjusting || mode !== 'me' || !last) return;
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    ptrs.set(e.pointerId, toCanvas(e));
+    if (ptrs.size === 1) {
+      const p = toCanvas(e);
+      const hit = hitTest(boxes, p.x, p.y);
+      if (hit) { selected = hit.id; }
+      g = selected ? { kind: 'drag', p, a: { ...(o.adjust[selected] || { dx: 0, dy: 0, s: 1 }) } } : null;
+      draw();
+    } else if (ptrs.size === 2 && selected) {
+      const [a, b] = [...ptrs.values()];
+      g = { kind: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y), a: { ...(o.adjust[selected] || { dx: 0, dy: 0, s: 1 }) } };
+    }
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!ptrs.has(e.pointerId) || !g || !selected) return;
+    ptrs.set(e.pointerId, toCanvas(e));
+    const H = last.lines.H;
+    if (g.kind === 'drag' && ptrs.size === 1) {
+      const p = toCanvas(e);
+      o.adjust[selected] = { ...g.a, dx: g.a.dx + (p.x - g.p.x) / H, dy: g.a.dy + (p.y - g.p.y) / H };
+    } else if (g.kind === 'pinch' && ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()];
+      o.adjust[selected] = { ...g.a, s: Math.min(2.5, Math.max(0.4, (g.a.s || 1) * Math.hypot(a.x - b.x, a.y - b.y) / g.d)) };
+    }
+    boxes = composite(ctx, base, last.layers, o.adjust, H, selected);
+  });
+  const up = e => {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.delete(e.pointerId);
+    if (ptrs.size === 0 && g) { g = null; dirty = true; paintTitle(); paintFoot(); draw(); }
+  };
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+
+  // ---------- slot pickers ----------
+  const openSlots = new Set();
+  const scrollMem = {};
+  function paintSlots() {
+    slotsBox.querySelectorAll('.slot-strip').forEach(st => { scrollMem[st.dataset.slot] = st.scrollLeft; });
+    const rows = SLOTS.map(s => {
+      const list = candidates(s.key);
+      const chosen = slotItemIds(o.pick, s.key);
+      if (!list.length && !chosen.length) return null;
+      const collapsed = (s.key === 'inner' || s.key === 'extras') && !chosen.length && !openSlots.has(s.key);
+      const head = h('div', { class: 'slot-head' },
+        h('span', { class: 'slot-label' }, s.label),
+        h('span', { class: 'muted small slot-chosen' }, chosen.map(byId).filter(Boolean).map(displayName).join(', ') || (s.key === 'one' && (o.pick.top || o.pick.bottom) ? 'Using top + bottom' : 'None')),
+        collapsed ? h('button', { class: 'link-btn small', type: 'button', onclick: () => { openSlots.add(s.key); paintSlots(); } }, `Show ${list.length}`) : null);
+      if (collapsed) return h('section', { class: 'slot' }, head);
+      const strip = h('div', { class: 'slot-strip', 'data-slot': s.key, role: 'listbox', 'aria-label': s.label, 'aria-multiselectable': s.multi ? 'true' : null });
+      if (!s.multi) strip.append(h('button', { class: 'slot-opt none' + (chosen.length ? '' : ' on'), type: 'button', role: 'option', 'aria-selected': String(!chosen.length), onclick: () => { setSlot(o.pick, s.key, null); changed(); } }, icon('x', 20), h('span', {}, 'None')));
+      for (const i of list) {
+        const on = chosen.includes(i.id);
+        const ready = isReady(i);
+        strip.append(h('button', {
+          class: 'slot-opt' + (on ? ' on' : '') + (ready ? '' : ' unready'), type: 'button', role: 'option', 'aria-selected': String(on),
+          'aria-label': displayName(i) + (ready ? '' : ' (not ready to wear)'),
+          onclick: () => { if (on && !s.multi) setSlot(o.pick, s.key, null); else setSlot(o.pick, s.key, i.id); changed(); },
+        }, thumbEl(i, 'slot-img'), i.fit?.cutoutId ? h('span', { class: 'slot-ok', title: 'Ready for try-on' }, icon('check', 12)) : null,
+          ready ? null : h('span', { class: 'slot-flag' }, i.flags.tailor ? 'Alter' : i.flags.lent ? 'Lent' : 'Wash')));
+      }
+      return h('section', { class: 'slot' }, head, strip);
+    }).filter(Boolean);
+slotsBox.replaceChildren(...rows);
+requestAnimationFrame(() => slotsBox.querySelectorAll('.slot-strip').forEach(st => {
+  if (st.dataset.slot in scrollMem) { st.scrollLeft = scrollMem[st.dataset.slot]; return; }
+  const on = st.querySelector('.slot-opt.on:not(.none)');
+  if (on) st.scrollLeft = on.offsetLeft - st.offsetLeft - (st.clientWidth - on.offsetWidth) / 2;
+}));
+    if (!rows.length) slotsBox.replaceChildren(h('p', { class: 'muted' }, 'Add clothes to your closet to make outfits.'));
+  }
+
+  // ---------- actions ----------
+  function paintFoot() {
+    foot.replaceChildren(
+      h('button', { class: 'btn', type: 'button', onclick: () => { o.pick = shufflePick(o.pick, pinned); changed(); } }, icon('shuffle', 18), 'Shuffle'),
+      h('button', { class: 'btn', type: 'button', onclick: woreToday }, icon('calendar', 18), 'Wore today'),
+      h('button', { class: 'btn primary grow', type: 'button', onclick: () => saveFlow() }, icon('check', 18), isNew ? 'Save' : (dirty ? 'Save changes' : 'Saved')));
+  }
+
+  async function saveFlow({ quiet } = {}) {
+    if (!pickedItems(o.pick).length) { toast('Pick at least one piece'); return false; }
+    if (isNew && !quiet) {
+      const ok = await saveSheet();
+      if (!ok) return false;
+    }
+    await saveOutfit(structuredClone(o));
+    dirty = false;
+    if (!quiet) toast('Outfit saved');
+    if (isNew) { navigate('#/outfit/' + o.id, { replace: true }); return true; }
+    paintTitle(); paintFoot();
+    return true;
+  }
+
+  function saveSheet() {
+    return new Promise(resolve => {
+      let ok = false;
+      const input = h('input', { class: 'input', type: 'text', value: o.name || '', placeholder: autoName(o.pick), enterkeyhint: 'done' });
+      const occ = chipGroup({ options: OCCASIONS, selected: o.occasions, multi: true, onChange: v => { o.occasions = v; } });
+      const s = openSheet({
+        title: 'Save outfit',
+        body: h('div', {},
+          h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Name (optional)'), input),
+          h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Good for'), occ)),
+        footer: [
+          h('button', { class: 'btn', type: 'button', onclick: () => s.close() }, 'Cancel'),
+          h('button', { class: 'btn primary', type: 'button', onclick: () => { o.name = input.value.trim(); ok = true; s.close(); } }, 'Save'),
+        ],
+        onClose: () => resolve(ok),
+      });
+    });
+  }
+
+  async function woreToday() {
+    const items = pickedItems(o.pick);
+    if (!items.length) { toast('Pick at least one piece'); return; }
+    const today = todayISO();
+    if (o.lastWorn === today && !(await confirmDialog('This outfit is already marked as worn today. Add another wear?', { title: 'Worn again today?', ok: 'Add wear' }))) return;
+    const before = items.map(i => structuredClone(i));
+    items.forEach(i => addWear(i, today));
+    await saveItems(items);
+    addOutfitWear(o, today);
+    if (isNew) {
+      const named = await saveFlow();
+      if (!named) { await saveOutfit(structuredClone(o)); dirty = false; navigate('#/outfit/' + o.id, { replace: true }); }
+    } else { await saveFlow({ quiet: true }); refresh(); }
+    toast(`Marked worn today: ${plural(items.length, 'piece')}`, {
+      action: 'Undo', onAction: async () => {
+        await saveItems(before);
+        const cur = looks.outfits.find(x => x.id === o.id);
+        if (cur) { cur.wears = Math.max(0, cur.wears - 1); cur.wearLog.splice(cur.wearLog.lastIndexOf(today), 1); cur.lastWorn = cur.wearLog[cur.wearLog.length - 1] || ''; await saveOutfit(cur); }
+        refresh(); toast('Undone');
+      },
+    });
+  }
+
+  async function share() {
+    const items = pickedItems(o.pick);
+    if (!items.length) return;
+    if (mode === 'me' && last && base) composite(ctx, base, last.layers, o.adjust, last.lines.H, null);   // no selection outline in the picture
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.9));
+    if (adjusting) draw();
+    const file = new File([blob], (outfitName(o).replace(/[^\w ]+/g, '').trim() || 'outfit') + '.jpg', { type: 'image/jpeg' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: outfitName(o) }); } catch { /* cancelled */ }
+    } else {
+      const a = h('a', { href: URL.createObjectURL(blob), download: file.name });
+      document.body.append(a); a.click(); a.remove();
+    }
+  }
+
+  function moreMenu() {
+    const opts = [{ value: "share", label: "Share picture", icon: "share" }];
+    if (!isNew) opts.push(
+      { value: "rename", label: "Rename / occasions", icon: "edit" },
+      { value: "copy", label: "Make a copy", icon: "restore" },
+      { value: "delete", label: "Delete outfit", icon: "trash", danger: true });
+    choose(outfitName(o), opts).then(async v => {
+      if (v === "share") share();
+      if (v === "rename" && await saveSheet()) { await saveFlow({ quiet: true }); toast("Saved"); }
+      if (v === "copy") navigate("#/outfit/new?" + new URLSearchParams({ copy: o.id }));
+      if (v === "delete") {
+        if (!(await confirmDialog("The clothes stay in your closet.", { title: "Delete this outfit?", ok: "Delete", danger: true }))) return;
+        await deleteOutfit(o.id); dirty = false; toast("Outfit deleted"); navigate("#/outfits", { replace: true });
+      }
+    });
+  }
+  
+  const copyOf = params.get('copy') && looks.outfits.find(x => x.id === params.get('copy'));
+  if (isNew && copyOf) { o.pick = structuredClone(copyOf.pick); o.tuck = copyOf.tuck; o.adjust = structuredClone(copyOf.adjust || {}); o.occasions = [...copyOf.occasions]; }
+
+  paintTitle(); paintMode(); paintSlots(); paintFoot();
+  mount(root,
+    h('header', { class: 'bar' },
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Back', onclick: () => goBack('#/outfits') }, icon('back', 22)),
+      titleEl,
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Share picture', onclick: share }, icon('share', 22)),
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'More actions', onclick: moreMenu }, icon('more', 22))),
+    existing && existing.wears ? h('p', { class: 'muted small' }, `Worn ${plural(existing.wears, 'time')}${existing.lastWorn ? ' · last ' + relDays(existing.lastWorn) : ''}`) : null,
+    modeSeg, stage, below, slotsBox, foot);
+  draw();
+}
+
+// ---------- flat lay: every piece side by side ----------
+const FLAT_W = 800, FLAT_H = 1000;
+async function pieceImage(item) {
+  const id = item.fit?.cutoutId || item.photoIds[0];
+  if (!id) return null;
+  if (item.fit?.cutoutId) { try { return { img: await loadImage(id), cut: true }; } catch { /* fall back to the photo */ } }
+  const u = await (item.photoIds[0] ? thumbUrl(item.photoIds[0]) : null);
+  if (!u) return null;
+  const im = new Image(); im.src = u;
+  try { await im.decode(); } catch { return null; }
+  return { img: im, cut: false };
+}
+
+async function flatLay(canvas, items, tuck, size = { W: FLAT_W, H: FLAT_H }) {
+  const { W, H } = size;
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const bg = getComputedStyle(document.body).getPropertyValue('--surface-2').trim() || '#f3efe9';
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  const by = Object.fromEntries(SLOTS.map(s => [s.key, []]));
+  items.forEach(i => by[slotOf(i)].push(i));
+  const boxes = [];
+  const main = { x: 20, w: W * 0.66 - 30 };
+  const side = { x: W * 0.66, w: W * 0.34 - 20 };
+  const upper = by.one.length ? null : by.top[0];
+  if (by.one.length) boxes.push([by.one[0], main.x, 20, main.w, H * 0.72]);
+  if (upper && by.outer.length) { boxes.push([upper, main.x, 50, main.w * 0.62, H * 0.38]); boxes.push([by.outer[0], main.x + main.w * 0.4, 20, main.w * 0.6, H * 0.42]); }
+  else if (upper) boxes.push([upper, main.x, 20, main.w, H * 0.4]);
+  else if (by.outer.length) boxes.push([by.outer[0], by.one.length ? side.x : main.x, 20, by.one.length ? side.w : main.w, by.one.length ? H * 0.32 : H * 0.4]);
+  if (by.bottom.length) boxes.push([by.bottom[0], main.x + main.w * 0.1, H * 0.43, main.w * 0.8, H * 0.38]);
+  if (by.shoes.length) boxes.push([by.shoes[0], main.x + main.w * 0.15, H * 0.83, main.w * 0.7, H * 0.15]);
+  const sideItems = [...by.bag, ...by.extras, ...by.inner];
+  let sy = by.one.length && by.outer.length ? H * 0.35 : 20;
+  const sh = sideItems.length ? Math.min(H * 0.3, (H - 20 - sy) / sideItems.length - 12) : 0;
+  for (const i of sideItems) { boxes.push([i, side.x, sy, side.w, sh]); sy += sh + 12; }
+  const loaded = await Promise.all(boxes.map(([i]) => pieceImage(i)));
+  boxes.forEach(([i, x, y, w, hh], k) => {
+    const p = loaded[k];
+    if (!p) return;
+    const s = Math.min(w / p.img.naturalWidth, hh / p.img.naturalHeight);
+    const dw = p.img.naturalWidth * s, dh = p.img.naturalHeight * s;
+    const dx = x + (w - dw) / 2, dy = y + (hh - dh) / 2;
+    ctx.save();
+    if (!p.cut) { ctx.beginPath(); roundRect(ctx, dx, dy, dw, dh, 16); ctx.clip(); }
+    else { ctx.shadowColor = 'rgba(0,0,0,.18)'; ctx.shadowBlur = 14; ctx.shadowOffsetY = 4; }
+    ctx.drawImage(p.img, dx, dy, dw, dh);
+    ctx.restore();
+  });
+  if (!items.length) {
+    ctx.fillStyle = '#9a8f86'; ctx.font = '28px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('Nothing picked yet', W / 2, H / 2);
+  }
+}
+function roundRect(ctx, x, y, w, hh, r) {
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + hh, r); ctx.arcTo(x + w, y + hh, x, y + hh, r);
+  ctx.arcTo(x, y + hh, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+return { renderOutfit, flatLay };
+})();
+
+// ---- js/views/me.js ----
+__m['js/views/me.js'] = (() => {
+// "You, for try-on": your photo (with body points) or a dummy, plus your height and measurements.
+const { state, uid, savePhoto, deletePhotos, fullUrl } = __m['js/store.js'];
+const { looks, saveMe, defaultMe } = __m['js/looks.js'];
+const { defaultPoints, pointsFromML, POINT_LABEL, dummy } = __m['js/body.js'];
+const { processPhoto } = __m['js/images.js'];
+const { askML, loadML, analyse } = __m['js/ml.js'];
+const { loadImage, forgetImage } = __m['js/tryon.js'];
+const { pointEditor } = __m['js/points.js'];
+const { h, mount, icon, goBack, toast, fromCm, toCm, confirmDialog } = __m['js/ui.js'];
+
+function renderMe(root) {
+  const me = structuredClone(looks.me || defaultMe());
+  if (!looks.me) saveMe(structuredClone(me));      // the dummy works straight away with the default height
+  const unit = state.settings.unit || 'cm';
+  let saveTimer;
+  const save = () => { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveMe(structuredClone(me)), 300); };
+
+  const modeSeg = h('div', { class: 'seg seg2', role: 'group', 'aria-label': 'Model' });
+  const body = h('div', {});
+  const paintMode = () => {
+    modeSeg.replaceChildren(...[['photo', 'My photo'], ['dummy', 'Dummy']].map(([k, label]) =>
+      h('button', { class: 'seg-btn' + (me.mode === k ? ' on' : ''), type: 'button', 'aria-pressed': String(me.mode === k), onclick: () => { me.mode = k; save(); paintMode(); paintBody(); } }, label)));
+  };
+
+  const num = (key, label, hint) => {
+    const isHeight = key === 'heightCm';
+    const shown = me[key] ? (isHeight ? me[key] : fromCm(me[key], unit)) : '';
+    const input = h('input', { class: 'input', type: 'number', inputmode: 'decimal', min: '0', step: '0.5', value: shown, placeholder: isHeight ? '160' : '', 'aria-label': label });
+    input.addEventListener('input', () => {
+      const v = parseFloat(input.value);
+      me[key] = v > 0 ? (isHeight ? v : toCm(v, unit)) : null;
+      save();
+      if (me.mode === 'dummy') paintBody();
+      if (isHeight) feet.textContent = v > 0 ? `= ${ftIn(v)}` : '';
+    });
+    return h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), input, hint ? h('small', { class: 'hint' }, hint) : null);
+  };
+  const feet = h('small', { class: 'hint' }, me.heightCm ? `= ${ftIn(me.heightCm)}` : '');
+
+  function paintBody() {
+    body.replaceChildren();
+    if (me.mode === 'dummy') {
+      const d = dummy(me);
+      const c = h('canvas', { class: 'dummy-preview', width: d.W, height: d.H });
+      d.draw(c.getContext('2d'));
+      mount(body, h('p', { class: 'muted small' }, 'The dummy is shaped from your height, bust, waist and hip. Clothes are placed on it at their real size.'), c);
+      return;
+    }
+    if (!me.photoId) {
+      mount(body,
+        h('div', { class: 'tips' },
+          h('strong', {}, 'For a good result'),
+          h('ul', {},
+            h('li', {}, 'Whole body in the photo, head to feet, facing the camera.'),
+            h('li', {}, 'Stand straight, arms a little away from your body.'),
+            h('li', {}, 'Fitted clothes (leggings and a fitted top) and a plain wall behind you.'),
+            h('li', {}, 'Phone at waist height, about 2–3 metres away (use a timer or ask someone).'))),
+        photoButtons());
+      return;
+    }
+    const holder = h('div', { class: 'me-photo' }, h('div', { class: 'spinner' }));
+    mount(body, holder,
+      h('p', { class: 'muted small mt8' }, 'Drag the dots: top of your head, shoulders (where the arm starts), hips (where the leg starts), ankles and the soles of your feet.'),
+      h('div', { class: 'row wrap gap8 mt8' },
+        h('button', { class: 'btn small primary', type: 'button', onclick: autoPoints }, icon('sparkle', 16), 'Find points automatically'),
+        h('button', { class: 'btn small', type: 'button', onclick: () => { me.points = defaultPoints(); me.auto = false; save(); paintBody(); } }, icon('restore', 16), 'Reset points')),
+      photoButtons(true));
+    fullUrl(me.photoId).then(url => {
+      if (!me.points) { me.points = defaultPoints(); save(); }
+      const labels = Object.fromEntries(Object.keys(me.points).map(k => [k, POINT_LABEL[k] || k]));
+      const ed = pointEditor({
+        src: url, points: me.points, labels,
+        pairs: [['shL', 'shR'], ['hipL', 'hipR'], ['ankL', 'ankR'], ['shL', 'hipL'], ['shR', 'hipR'], ['hipL', 'kneeL'], ['kneeL', 'ankL'], ['hipR', 'kneeR'], ['kneeR', 'ankR']],
+        onChange: () => { me.auto = false; save(); },
+      });
+      holder.replaceChildren(ed);
+    });
+  }
+
+  function photoButtons(replace) {
+    const pick = capture => {
+      const input = h('input', { type: 'file', accept: 'image/*', hidden: true, capture: capture ? true : null });
+      input.addEventListener('change', async () => {
+        const file = input.files[0];
+        input.remove();
+        if (!file) return;
+        toast('Reading photo…', { duration: 20000 });
+        try {
+          const p = await processPhoto(file);
+          const id = uid();
+          await savePhoto(id, 'me', p.full, p.thumb);
+          if (me.photoId) { await deletePhotos([me.photoId]); forgetImage(me.photoId); }
+          me.photoId = id; me.points = null; me.auto = false; me.mode = 'photo';
+          await saveMe(structuredClone(me));
+          toast('Photo saved. Now place the points.');
+          paintBody();
+          if (state.settings.mlOk) autoPoints();
+        } catch (e) { console.error(e); toast('Could not read this photo'); }
+      });
+      document.body.append(input);
+      input.click();
+    };
+    return h('div', { class: 'row wrap gap8 mt8' },
+      h('button', { class: 'btn small', type: 'button', onclick: () => pick(true) }, icon('camera', 16), replace ? 'New photo' : 'Take photo'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => pick(false) }, icon('image', 16), replace ? 'Choose another' : 'Choose photo'),
+      replace ? h('button', { class: 'btn small', type: 'button', onclick: removePhoto }, icon('trash', 16), 'Remove') : null);
+  }
+
+  async function removePhoto() {
+    if (!(await confirmDialog('Your photo is deleted from this phone. Outfits will use the dummy instead.', { title: 'Remove your photo?', ok: 'Remove', danger: true }))) return;
+    await deletePhotos([me.photoId]);
+    forgetImage(me.photoId);
+    me.photoId = null; me.points = null; me.mode = 'dummy';
+    await saveMe(structuredClone(me));
+    paintMode(); paintBody();
+  }
+
+  async function autoPoints() {
+    if (!(await askML())) return;
+    toast('Finding your body points… (first time downloads the model)', { duration: 60000 });
+    try {
+      await loadML();
+      const img = await loadImage(me.photoId);
+      const res = await analyse(img);
+      const pts = pointsFromML(res);
+      if (!pts) { toast('Could not find a person in this photo. Place the points by hand.', { duration: 6000 }); return; }
+      me.points = pts; me.auto = true;
+      await saveMe(structuredClone(me));
+      toast('Points found. Check them and drag any that are off.');
+      paintBody();
+    } catch (e) {
+      console.error(e);
+      toast('Automatic detection needs internet the first time. Place the points by hand.', { duration: 6000 });
+    }
+  }
+
+  paintMode();
+  paintBody();
+  const u = unit === 'in' ? 'inches' : 'cm';
+  mount(root,
+    h('header', { class: 'bar' },
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Back', onclick: () => goBack('#/outfits') }, icon('back', 22)),
+      h('div', { class: 'bar-title' }, 'You, for try-on')),
+    h('p', { class: 'muted small' }, 'Outfits are shown on this. Everything stays on this phone. Changes save by themselves.'),
+    h('section', { class: 'card-box' }, h('h3', {}, 'Your size'),
+      h('div', { class: 'measure-grid' },
+        h('div', {}, num('heightCm', 'Height (cm)'), feet),
+        num('bust', `Bust (${u})`), num('waist', `Waist (${u})`), num('hip', `Hip (${u})`)),
+      h('small', { class: 'hint' }, 'Bust, waist and hip are body measurements around you. They are compared with each garment’s measurements to tell you if it will fit.')),
+    h('section', { class: 'card-box' }, h('h3', {}, 'Show outfits on'), modeSeg, h('div', { class: 'mt8' }, body)),
+  );
+}
+
+function ftIn(cm) {
+  const inch = Math.round(cm / 2.54);
+  return `${Math.floor(inch / 12)}′ ${inch % 12}″`;
+}
+
+return { renderMe };
+})();
+
+// ---- js/views/fit.js ----
+__m['js/views/fit.js'] = (() => {
+// Prepare an item for try-on: cut the garment out of its photo, then mark where it sits on the body.
+const { byId, displayName, saveItem, savePhoto, deletePhotos, uid, thumbUrl } = __m['js/store.js'];
+const { slotOf } = __m['js/looks.js'];
+const { askML, loadML, analyse, mlAllowed, CAT } = __m['js/ml.js'];
+const { loadImage, forgetImage } = __m['js/tryon.js'];
+const { pointEditor } = __m['js/points.js'];
+const { h, mount, icon, goBack, navigate, toast, setLeaveGuard } = __m['js/ui.js'];
+
+const WORK_MAX = 1000;     // editing resolution (longest side)
+const OUT_MAX = 1400;      // saved cut-out (longest side)
+
+function renderFit(root, id) {
+  const item = byId(id);
+  if (!item || !item.photoIds.length) {
+    mount(root, h('div', { class: 'empty' }, h('h2', {}, item ? 'Add a photo first' : 'Item not found'),
+      item ? h('button', { class: 'btn primary', type: 'button', onclick: () => navigate('#/edit/' + item.id) }, 'Add a photo') : null));
+    return;
+  }
+  const slot = slotOf(item);
+  const free = slot === 'shoes' || slot === 'bag' || slot === 'extras';
+  const S = {
+    srcId: item.fit?.srcId && item.photoIds.includes(item.fit.srcId) ? item.fit.srcId : item.photoIds[0],
+    img: null, W: 0, H: 0, rgb: null, mask: null, hist: [], ml: null,
+    tool: 'magic', size: 28, tol: 34, zoom: 1, ox: 0, oy: 0, showRemoved: true, step: 'cut', dirty: false,
+  };
+  setLeaveGuard(() => !S.dirty || confirm('Leave without saving the cut-out?'));
+
+  // ---------- layout ----------
+  const canvas = h('canvas', { class: 'cut-canvas' });
+  const stage = h('div', { class: 'cut-stage' }, canvas);
+  const ctx = canvas.getContext('2d');
+  const maskCanvas = document.createElement('canvas');
+  const cutCanvas = document.createElement('canvas');
+  const imgCanvas = document.createElement('canvas');
+  const status = h('p', { class: 'muted small cut-status' }, 'Loading photo…');
+  const toolsBox = h('div', { class: 'cut-tools' });
+  const sliderBox = h('div', { class: 'cut-slider' });
+  const photosRow = item.photoIds.length > 1 ? h('div', { class: 'strip cut-photos' }) : null;
+  const pointsBox = h('div', { class: 'cut-points', hidden: true });
+  const foot = h('div', { class: 'form-foot' });
+
+  mount(root,
+    h('header', { class: 'bar' },
+      h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Back', onclick: () => goBack('#/item/' + item.id) }, icon('back', 22)),
+      h('div', { class: 'bar-title' }, 'Try-on: ' + displayName(item))),
+    photosRow, stage, status, toolsBox, sliderBox, pointsBox, foot);
+
+  if (photosRow) {
+    item.photoIds.forEach(pid => {
+      const im = h('img', { class: 'cut-thumb' + (pid === S.srcId ? ' on' : ''), alt: 'Use this photo' });
+      thumbUrl(pid).then(u => { if (u) im.src = u; });
+      photosRow.append(h('button', { class: 'cut-thumb-btn', type: 'button', onclick: () => { if (pid !== S.srcId) { S.srcId = pid; [...photosRow.querySelectorAll('img')].forEach(x => x.classList.toggle('on', x === im)); loadSource(); } } }, im));
+    });
+  }
+
+  // ---------- loading ----------
+  async function loadSource() {
+    status.textContent = 'Loading photo…';
+    S.ml = null; S.hist = [];
+    S.img = await loadImage(S.srcId);
+    const nw = S.img.naturalWidth, nh = S.img.naturalHeight;
+    const s = Math.min(1, WORK_MAX / Math.max(nw, nh));
+    S.W = Math.round(nw * s); S.H = Math.round(nh * s);
+    for (const c of [canvas, maskCanvas, cutCanvas, imgCanvas]) { c.width = S.W; c.height = S.H; }
+    imgCanvas.getContext('2d').drawImage(S.img, 0, 0, S.W, S.H);
+    S.rgb = imgCanvas.getContext('2d').getImageData(0, 0, S.W, S.H).data;
+    S.mask = new Uint8ClampedArray(S.W * S.H).fill(255);
+    S.maskImg = new ImageData(S.W, S.H);
+    stage.style.aspectRatio = `${S.W} / ${S.H}`;
+    stage.style.width = `min(100%, ${(62 * S.W / S.H).toFixed(1)}vh)`;
+    resetView();
+    if (mlAllowed()) await runAuto(true);
+    else { removeBackground(); status.textContent = 'Background removed where it was plain. Tap ✨ Auto to find the garment, or clean up with the tools.'; }
+    S.dirty = true;
+    paintTools();
+  }
+
+  // ---------- drawing ----------
+  function syncMask(x0 = 0, y0 = 0, w = S.W, hh = S.H) {
+    const d = S.maskImg.data, m = S.mask;
+    for (let y = y0; y < y0 + hh; y++) for (let x = x0; x < x0 + w; x++) { const i = y * S.W + x; d[i * 4 + 3] = m[i]; }
+    maskCanvas.getContext('2d').putImageData(S.maskImg, 0, 0, x0, y0, w, hh);
+  }
+  function render() {
+    ctx.clearRect(0, 0, S.W, S.H);
+    if (S.showRemoved) { ctx.save(); ctx.globalAlpha = 0.22; ctx.filter = 'grayscale(1)'; ctx.drawImage(imgCanvas, 0, 0); ctx.restore(); }
+    const c2 = cutCanvas.getContext('2d');
+    c2.globalCompositeOperation = 'source-over';
+    c2.clearRect(0, 0, S.W, S.H);
+    c2.drawImage(imgCanvas, 0, 0);
+    c2.globalCompositeOperation = 'destination-in';
+    c2.drawImage(maskCanvas, 0, 0);
+    c2.globalCompositeOperation = 'source-over';
+    ctx.drawImage(cutCanvas, 0, 0);
+  }
+  const fullRedraw = () => { syncMask(); render(); };
+  const pushHist = () => { S.hist.push(S.mask.slice()); if (S.hist.length > 15) S.hist.shift(); };
+  function undo() {
+    const m = S.hist.pop();
+    if (!m) { toast('Nothing to undo'); return; }
+    S.mask = m; fullRedraw();
+  }
+
+  // ---------- automatic cut-out ----------
+  async function runAuto(silent) {
+    if (!silent && !(await askML())) return;
+    status.textContent = 'Finding the garment… (the first time downloads the model)';
+    try {
+      await loadML();
+      const res = S.ml || await analyse(S.img);
+      S.ml = res;
+      const { w, h: hh, cats } = res;
+      // No person in the photo (a flat lay, a bag on a bed): the person detector can't help, remove the background instead.
+      let people = 0;
+      for (let k = 0; k < cats.length; k++) if (cats[k] === CAT.hair || cats[k] === CAT.skin || cats[k] === CAT.face) people++;
+      if (people < cats.length * 0.004) {
+        S.mask.fill(255);
+        removeBackground();
+        status.textContent = 'No person in this photo, so the plain background was removed. Clean up with the magic eraser or Erase.';
+        return;
+      }
+      pushHist();
+      const lm = res.lm;
+      // limits so a top does not take the jeans with it, and the other way round
+      let yMin = 0, yMax = 1;
+      if (lm) {
+        const sh = (lm[11].y + lm[12].y) / 2, hip = (lm[23].y + lm[24].y) / 2, knee = (lm[25].y + lm[26].y) / 2;
+        const longTop = ['Kurti', 'Kurta', 'Tunic', 'Shirt', 'Hoodie', 'Sweatshirt'].includes(item.type) || slot === 'outer';
+        if ((slot === 'top' && !longTop)) yMax = hip + 0.3 * (knee - hip);
+        if (slot === 'bottom') yMin = sh + 0.45 * (hip - sh);
+        if (slot === 'shoes') yMin = knee;
+      }
+      const fill = keep => {
+        for (let y = 0; y < S.H; y++) {
+          const fy = y / S.H;
+          const cy = Math.min(hh - 1, Math.floor(fy * hh));
+          for (let x = 0; x < S.W; x++) {
+            const c = cats[cy * w + Math.min(w - 1, Math.floor(x / S.W * w))];
+            S.mask[y * S.W + x] = keep.includes(c) && fy >= yMin && fy <= yMax ? 255 : 0;
+          }
+        }
+        keepBigParts();
+        return S.mask.some(v => v);
+      };
+      // bags and accessories are "other" (not clothes); shoes can be either
+      const found = slot === 'bag' || slot === 'extras' ? fill([CAT.other]) || fill([CAT.clothes, CAT.other])
+        : fill(slot === 'shoes' ? [CAT.clothes, CAT.other] : [CAT.clothes]);
+      fullRedraw();
+      status.textContent = found
+        ? 'Garment found. Remove anything extra (bag, hands, hair) with Erase or the magic eraser.'
+        : 'Could not find it here. The plain background was removed instead; clean up with the tools.';
+      if (!found) { S.mask.fill(255); removeBackground(); }
+    } catch (e) {
+      console.error(e);
+      status.textContent = 'Automatic cut-out needs internet the first time. Using background removal instead.';
+      removeBackground();
+    }
+  }
+
+  // Remove the plain background connected to the photo edges.
+  function removeBackground() {
+    const { W, H, rgb } = S;
+    const counts = new Map();
+    const q = i => ((rgb[i * 4] >> 4) << 8) | ((rgb[i * 4 + 1] >> 4) << 4) | (rgb[i * 4 + 2] >> 4);
+    const border = [];
+    for (let x = 0; x < W; x++) border.push(x, (H - 1) * W + x);
+    for (let y = 0; y < H; y++) border.push(y * W, y * W + W - 1);
+    border.forEach(i => counts.set(q(i), (counts.get(q(i)) || 0) + 1));
+    const total = border.length;
+    const top = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    const bgCols = [];
+    let acc = 0;
+    for (const [key, n] of top) {
+      bgCols.push([((key >> 8) & 15) * 16 + 8, ((key >> 4) & 15) * 16 + 8, (key & 15) * 16 + 8]);
+      acc += n;
+      if (acc > total * 0.85 || bgCols.length > 12) break;
+    }
+    const tol2 = (S.tol + 8) ** 2;
+    const isBg = i => {
+      const r = rgb[i * 4], g = rgb[i * 4 + 1], b = rgb[i * 4 + 2];
+      for (const c of bgCols) { const d = (r - c[0]) ** 2 + (g - c[1]) ** 2 + (b - c[2]) ** 2; if (d < tol2) return true; }
+      return false;
+    };
+    pushHist();
+    const seen = new Uint8Array(W * H);
+    const stack = [];
+    for (const i of border) if (!seen[i] && isBg(i)) { seen[i] = 1; stack.push(i); }
+    while (stack.length) {
+      const i = stack.pop();
+      S.mask[i] = 0;
+      const x = i % W;
+      const nb = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W];
+      for (const j of nb) if (j >= 0 && j < W * H && !seen[j]) { seen[j] = 1; if (isBg(j)) stack.push(j); }
+    }
+    keepBigParts();
+    fullRedraw();
+  }
+
+  // Drop small specks (rings, bracelets, bits of background): keep parts at least 4% the size of the biggest.
+  function keepBigParts() {
+    const { W, H, mask } = S;
+    const label = new Int32Array(W * H);
+    const sizes = [0];
+    let n = 0;
+    const stack = [];
+    for (let s = 0; s < W * H; s++) {
+      if (!mask[s] || label[s]) continue;
+      n++; let size = 0;
+      label[s] = n; stack.push(s);
+      while (stack.length) {
+        const i = stack.pop(); size++;
+        const x = i % W;
+        const nb = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W];
+        for (const j of nb) if (j >= 0 && j < W * H && mask[j] && !label[j]) { label[j] = n; stack.push(j); }
+      }
+      sizes.push(size);
+    }
+    const big = Math.max(0, ...sizes);
+    for (let i = 0; i < W * H; i++) if (mask[i] && sizes[label[i]] < big * 0.04) mask[i] = 0;
+  }
+
+  // Tap: remove (or bring back) the connected area of similar colour.
+  function magic(px, py) {
+    const { W, H, rgb, mask } = S;
+    const s = py * W + px;
+    const on = mask[s] > 0;
+    const r0 = rgb[s * 4], g0 = rgb[s * 4 + 1], b0 = rgb[s * 4 + 2];
+    const tol2 = S.tol * S.tol * 3;
+    pushHist();
+    const seen = new Uint8Array(W * H);
+    const stack = [s];
+    seen[s] = 1;
+    let x0 = px, x1 = px, y0 = py, y1 = py;
+    while (stack.length) {
+      const i = stack.pop();
+      mask[i] = on ? 0 : 255;
+      const x = i % W, y = (i - x) / W;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      const nb = [x > 0 ? i - 1 : -1, x < W - 1 ? i + 1 : -1, i - W, i + W];
+      for (const j of nb) {
+        if (j < 0 || j >= W * H || seen[j]) continue;
+        seen[j] = 1;
+        if ((mask[j] > 0) !== on) continue;
+        const d = (rgb[j * 4] - r0) ** 2 + (rgb[j * 4 + 1] - g0) ** 2 + (rgb[j * 4 + 2] - b0) ** 2;
+        if (d <= tol2) stack.push(j);
+      }
+    }
+    syncMask(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+    render();
+  }
+
+  function brush(px, py, keep) {
+    const { W, H, mask } = S;
+    const r = Math.max(2, S.size / S.zoom * (S.W / stage.clientWidth));
+    const x0 = Math.max(0, Math.floor(px - r)), x1 = Math.min(W - 1, Math.ceil(px + r));
+    const y0 = Math.max(0, Math.floor(py - r)), y1 = Math.min(H - 1, Math.ceil(py + r));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      if ((x - px) ** 2 + (y - py) ** 2 <= r * r) mask[y * W + x] = keep ? 255 : 0;
+    }
+    syncMask(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+    render();
+  }
+
+  // ---------- touch: one finger uses the tool, two fingers zoom and move ----------
+  const ptrs = new Map();
+  let gesture = null;   // { kind: 'tool'|'pinch', ... }
+  const toImg = e => {
+    const r = canvas.getBoundingClientRect();
+    return { x: Math.floor((e.clientX - r.left) / r.width * S.W), y: Math.floor((e.clientY - r.top) / r.height * S.H) };
+  };
+  stage.addEventListener('pointerdown', e => {
+    if (S.step !== 'cut' || !S.mask) return;
+    e.preventDefault();
+    try { stage.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (ptrs.size === 2) {
+      if (gesture?.kind === 'tool' && gesture.painted) undo();
+      const [a, b] = [...ptrs.values()];
+      gesture = { kind: 'pinch', d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, zoom: S.zoom, ox: S.ox, oy: S.oy };
+    } else if (ptrs.size === 1) {
+      gesture = { kind: 'tool', start: e, painted: false, moved: false };
+    }
+  });
+  stage.addEventListener('pointermove', e => {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (gesture?.kind === 'pinch' && ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const z = Math.min(6, Math.max(1, gesture.zoom * d / gesture.d));
+      const r = stage.getBoundingClientRect();
+      const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+      const gx = gesture.mx - r.left, gy = gesture.my - r.top;
+      // keep the point under the fingers in place
+      S.ox = mx - (gx - gesture.ox) * (z / gesture.zoom);
+      S.oy = my - (gy - gesture.oy) * (z / gesture.zoom);
+      S.zoom = z;
+      applyView();
+    } else if (gesture?.kind === 'tool' && (S.tool === 'erase' || S.tool === 'keep')) {
+      const p = toImg(e);
+      if (!gesture.painted) { pushHist(); gesture.painted = true; }
+      brush(p.x, p.y, S.tool === 'keep');
+    } else if (gesture?.kind === 'tool') {
+      const s = gesture.start;
+      if (Math.hypot(e.clientX - s.clientX, e.clientY - s.clientY) > 8) gesture.moved = true;
+    }
+  });
+  const end = e => {
+    if (!ptrs.has(e.pointerId)) return;
+    ptrs.delete(e.pointerId);
+    if (gesture?.kind === 'tool' && ptrs.size === 0) {
+      const p = toImg(e);
+      if (S.tool === 'magic' && !gesture.moved && p.x >= 0 && p.y >= 0 && p.x < S.W && p.y < S.H) magic(p.x, p.y);
+      if ((S.tool === 'erase' || S.tool === 'keep') && !gesture.painted && p.x >= 0 && p.y >= 0 && p.x < S.W && p.y < S.H) { pushHist(); brush(p.x, p.y, S.tool === 'keep'); }
+    }
+    if (ptrs.size === 0) gesture = null;
+  };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
+
+  function applyView() {
+    const r = stage.getBoundingClientRect();
+    S.ox = Math.min(0, Math.max(r.width - r.width * S.zoom, S.ox));
+    S.oy = Math.min(0, Math.max(r.height - r.height * S.zoom, S.oy));
+    canvas.style.transform = `translate(${S.ox}px, ${S.oy}px) scale(${S.zoom})`;
+  }
+  function resetView() { S.zoom = 1; S.ox = 0; S.oy = 0; canvas.style.transform = ''; }
+
+  // ---------- tools ----------
+  function paintTools() {
+    const t = (key, ic, label) => h('button', { class: 'chip' + (S.tool === key ? ' on' : ''), type: 'button', 'aria-pressed': String(S.tool === key), onclick: () => { S.tool = key; paintTools(); } }, icon(ic, 16), label);
+    toolsBox.replaceChildren(
+      h('div', { class: 'chips scroll' },
+        h('button', { class: 'chip accent', type: 'button', onclick: () => runAuto(false) }, icon('sparkle', 16), 'Auto'),
+        t('magic', 'sparkle', 'Magic eraser'), t('erase', 'x', 'Erase'), t('keep', 'restore', 'Bring back'),
+        h('button', { class: 'chip', type: 'button', onclick: undo }, icon('undo', 16), 'Undo'),
+        h('button', { class: 'chip', type: 'button', onclick: () => { removeBackground(); } }, icon('image', 16), 'Background'),
+        h('button', { class: 'chip', type: 'button', onclick: () => { pushHist(); S.mask.fill(255); fullRedraw(); } }, icon('restore', 16), 'Start over'),
+        h('button', { class: 'chip' + (S.showRemoved ? ' on' : ''), type: 'button', onclick: () => { S.showRemoved = !S.showRemoved; render(); paintTools(); } }, 'Show removed'),
+        S.zoom > 1 ? h('button', { class: 'chip', type: 'button', onclick: () => { resetView(); paintTools(); } }, 'Fit to screen') : null));
+    const isBrush = S.tool !== 'magic';
+    const input = h('input', { type: 'range', min: isBrush ? 6 : 8, max: isBrush ? 80 : 90, value: isBrush ? S.size : S.tol, 'aria-label': isBrush ? 'Brush size' : 'Magic eraser strength' });
+    input.addEventListener('input', () => { if (isBrush) S.size = +input.value; else S.tol = +input.value; });
+    sliderBox.replaceChildren(h('span', { class: 'small muted' }, isBrush ? 'Brush size' : 'Strength'), input,
+      h('span', { class: 'small muted' }, S.tool === 'magic' ? 'Tap an area to remove it (tap a removed area to bring it back)' : 'Drag with one finger. Two fingers zoom.'));
+  }
+
+  // ---------- step 2: fit points ----------
+  let pts = null, kind = null, line = null;
+  function defaultLine() {
+    if (slot === 'bottom') return 'waist';
+    if (slot === 'inner') return ['Panty', 'Thermal bottom', 'Shapewear'].includes(item.type) ? 'hips' : 'bust';
+    return item.attrs?.neck === 'Strapless' ? 'bust' : 'shoulders';
+  }
+  function bbox() {
+    const { W, H, mask } = S;
+    let x0 = W, y0 = H, x1 = -1, y1 = -1;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (mask[y * W + x] > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    return x1 < 0 ? null : { x0, y0, x1, y1 };
+  }
+  // Left and right edge of the cut-out on a row (median of a few rows, so specks don't count).
+  function rowExtent(y) {
+    const xs0 = [], xs1 = [];
+    for (let r = Math.max(0, y); r < Math.min(S.H, y + 5); r++) {
+      let a = -1, b = -1;
+      for (let x = 0; x < S.W; x++) if (S.mask[r * S.W + x] > 128) { if (a < 0) a = x; b = x; }
+      if (a >= 0) { xs0.push(a); xs1.push(b); }
+    }
+    if (!xs0.length) return null;
+    const mid = v => v.sort((p, q) => p - q)[v.length >> 1];
+    return [mid(xs0), mid(xs1)];
+  }
+  function toPoints() {
+    const bb = bbox();
+    if (!bb) { toast('Nothing is left in the cut-out. Use Undo or Start over.'); return; }
+    S.step = 'points';
+    canvas.parentElement.hidden = true;
+    status.hidden = true;
+    toolsBox.hidden = true; sliderBox.hidden = true;
+    if (photosRow) photosRow.hidden = true;
+    if (!kind) kind = S.ml?.lm ? 'body' : 'anchors';
+    paintPoints(bb);
+    paintFoot();
+  }
+  function paintPoints(bb) {
+    resetView(); render();
+    const url = cutCanvas.toDataURL('image/png');
+    const W = S.W, H = S.H;
+    let editor;
+    if (kind === 'body') {
+      const lm = S.ml.lm;
+      if (!pts || pts.kind !== 'body') {
+        const p = k => ({ x: lm[k].x, y: lm[k].y });
+        pts = { kind: 'body', v: { shL: p(11), shR: p(12), hipL: p(23), hipR: p(24), kneeL: p(25), kneeR: p(26), ankL: p(27), ankR: p(28) } };
+      }
+      editor = pointEditor({
+        src: url, points: pts.v, min: -0.5, max: 1.5,
+        labels: { shL: 'Shoulder', shR: 'Shoulder', hipL: 'Hip', hipR: 'Hip', kneeL: 'Knee', kneeR: 'Knee', ankL: 'Ankle', ankR: 'Ankle' },
+        pairs: [['shL', 'shR'], ['hipL', 'hipR'], ['shL', 'hipL'], ['shR', 'hipR'], ['hipL', 'kneeL'], ['kneeL', 'ankL'], ['hipR', 'kneeR'], ['kneeR', 'ankR']],
+      });
+      pointsBox.replaceChildren(
+        h('p', { class: 'small' }, 'The model’s body points were found. These are used to move the garment onto your body. Drag any dot that is off.'),
+        editor,
+        h('button', { class: 'link-btn small mt8', type: 'button', onclick: () => { kind = 'anchors'; pts = null; paintPoints(bb); } }, 'Points look wrong? Use two points instead'));
+    } else {
+      line = line || defaultLine();
+      if (!pts || pts.kind !== 'anchors') {
+        const bh = bb.y1 - bb.y0;
+        const yy = Math.round(bb.y0 + bh * (line === 'shoulders' ? 0.03 : line === 'hips' ? 0.12 : 0.04));
+        const ext = rowExtent(yy);
+        const x0 = ext ? ext[0] : bb.x0, x1 = ext ? ext[1] : bb.x1;
+        const inset = line === 'shoulders' ? 0.2 * (x1 - x0) : 0;
+        pts = { kind: 'anchors', v: { a: { x: (x0 + inset) / W, y: yy / H }, b: { x: (x1 - inset) / W, y: yy / H } } };
+      }
+      const LINES = { shoulders: 'Shoulders', bust: 'Top edge (strapless)', waist: 'Waistband', hips: 'Hips' };
+      const what = { shoulders: 'the two shoulder points (where the shoulder seams are)', bust: 'the two ends of the top edge', waist: 'the two ends of the waistband', hips: 'the two sides at the hip' }[line];
+      editor = pointEditor({ src: url, points: pts.v, labels: { a: LINES[line], b: LINES[line] }, pairs: [['a', 'b']] });
+      pointsBox.replaceChildren(
+        h('p', { class: 'small' }, `Drag the dots onto ${what}. The garment is lined up with the same place on your body.`),
+        h('div', { class: 'chips scroll mb8' }, Object.entries(LINES).map(([k, label]) =>
+          h('button', { class: 'chip' + (line === k ? ' on' : ''), type: 'button', onclick: () => { line = k; pts = null; paintPoints(bb); } }, label))),
+        editor,
+        ...(S.ml?.lm ? [h('button', { class: 'link-btn small mt8', type: 'button', onclick: () => { kind = 'body'; pts = null; paintPoints(bb); } }, 'Use the model’s body points instead')] : []));
+    }
+    pointsBox.hidden = false;
+  }
+
+  function paintFoot() {
+    foot.replaceChildren(
+      S.step === 'cut'
+        ? h('button', { class: 'btn', type: 'button', onclick: () => goBack('#/item/' + item.id) }, 'Cancel')
+        : h('button', { class: 'btn', type: 'button', onclick: backToCut }, icon('back', 18), 'Cut-out'),
+      S.step === 'cut' && !free
+        ? h('button', { class: 'btn primary grow', type: 'button', onclick: toPoints }, 'Next: fit points')
+        : h('button', { class: 'btn primary grow', type: 'button', onclick: save }, icon('check', 18), 'Save'));
+  }
+  function backToCut() {
+    S.step = 'cut';
+    canvas.parentElement.hidden = false;
+    status.hidden = false;
+    toolsBox.hidden = false; sliderBox.hidden = false; pointsBox.hidden = true;
+    if (photosRow) photosRow.hidden = false;
+    paintFoot();
+  }
+
+  // ---------- save ----------
+  async function save() {
+    const bb = bbox();
+    if (!bb) { toast('Nothing is left in the cut-out.'); return; }
+    const pad = 6;
+    const bx0 = Math.max(0, bb.x0 - pad), by0 = Math.max(0, bb.y0 - pad);
+    const bx1 = Math.min(S.W - 1, bb.x1 + pad), by1 = Math.min(S.H - 1, bb.y1 + pad);
+    const bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+    const nw = S.img.naturalWidth, f = nw / S.W;
+    const sx = bx0 * f, sy = by0 * f, sw = bw * f, sh = bh * f;
+    const k = Math.min(1, OUT_MAX / Math.max(sw, sh));
+    const ow = Math.max(2, Math.round(sw * k)), oh = Math.max(2, Math.round(sh * k));
+    syncMask();
+    const out = document.createElement('canvas');
+    out.width = ow; out.height = oh;
+    const o = out.getContext('2d');
+    o.drawImage(S.img, sx, sy, sw, sh, 0, 0, ow, oh);
+    o.globalCompositeOperation = 'destination-in';
+    o.imageSmoothingEnabled = true;
+    o.drawImage(maskCanvas, bx0, by0, bw, bh, 0, 0, ow, oh);
+    const tk = Math.min(1, 480 / Math.max(ow, oh));
+    const th = document.createElement('canvas');
+    th.width = Math.max(1, Math.round(ow * tk)); th.height = Math.max(1, Math.round(oh * tk));
+    th.getContext('2d').drawImage(out, 0, 0, th.width, th.height);
+    const blob = c => new Promise(r => c.toBlob(r, 'image/png'));
+    const [full, thumb] = await Promise.all([blob(out), blob(th)]);
+    const cutoutId = uid();
+    await savePhoto(cutoutId, item.id, full, thumb);
+
+    // points relative to the saved cut-out
+    const crop = { x: bx0 / S.W, y: by0 / S.H, w: bw / S.W, h: bh / S.H };
+    const rel = p => ({ x: (p.x - crop.x) / crop.w, y: (p.y - crop.y) / crop.h });
+    const fit = { v: 1, srcId: S.srcId, cutoutId, at: Date.now() };
+    if (free) fit.kind = 'free';
+    else if (kind === 'body' && pts?.kind === 'body') {
+      fit.kind = 'body';
+      fit.body = Object.fromEntries(Object.entries(pts.v).map(([key, p]) => [key, rel(p)]));
+    } else {
+      fit.kind = 'anchors';
+      fit.anchors = { line: line || defaultLine(), a: rel(pts.v.a), b: rel(pts.v.b) };
+    }
+    const old = item.fit?.cutoutId;
+    item.fit = fit;
+    await saveItem(item);
+    if (old) { await deletePhotos([old]); forgetImage(old); }
+    S.dirty = false;
+    toast('Ready for try-on');
+    goBack('#/item/' + item.id);
+  }
+
+  paintFoot();
+  paintTools();
+  loadSource().catch(e => { console.error(e); status.textContent = 'Could not open this photo.'; });
+}
+
+
+return { renderFit };
+})();
+
 // ---- js/main.js ----
 __m['js/main.js'] = (() => {
 // App shell: loads data, routes between screens, draws the tab bar.
@@ -2738,15 +4667,20 @@ const { renderEdit } = __m['js/views/edit.js'];
 const { renderCare } = __m['js/views/care.js'];
 const { renderInsights } = __m['js/views/insights.js'];
 const { renderSettings } = __m['js/views/settings.js'];
+const { renderOutfits } = __m['js/views/outfits.js'];
+const { renderOutfit } = __m['js/views/outfit.js'];
+const { renderMe } = __m['js/views/me.js'];
+const { renderFit } = __m['js/views/fit.js'];
+const { loadLooks } = __m['js/looks.js'];
 
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
 
 const TABS = [
   { hash: '#/', label: 'Closet', icon: 'hanger' },
-  { hash: '#/care', label: 'Care', icon: 'washer' },
+  { hash: '#/outfits', label: 'Outfits', icon: 'outfit' },
   { hash: '#/add', label: 'Add', icon: 'plus', add: true },
-  { hash: '#/insights', label: 'Insights', icon: 'chart' },
+  { hash: '#/care', label: 'Care', icon: 'washer' },
   { hash: '#/more', label: 'More', icon: 'menu' },
 ];
 
@@ -2762,7 +4696,7 @@ function route() {
   const hash = currentHash();
   const screen = h('div', { class: 'screen' });
   let m;
-  const isForm = hash === '#/add' || hash.startsWith('#/edit/');
+  const isForm = hash === '#/add' || hash.startsWith('#/edit/') || hash.startsWith('#/outfit/') || hash.startsWith('#/fit/');
   document.body.classList.toggle('no-tabs', isForm);
   document.body.classList.remove('selecting');
   if (hash === '#/') renderCloset(screen);
@@ -2772,13 +4706,17 @@ function route() {
   else if (hash === '#/care') renderCare(screen);
   else if (hash === '#/insights') renderInsights(screen);
   else if (hash === '#/more') renderSettings(screen);
+  else if (hash === '#/outfits') renderOutfits(screen);
+  else if ((m = hash.match(/^#\/outfit\/([^?]+)(?:\?(.*))?$/))) renderOutfit(screen, decodeURIComponent(m[1]), new URLSearchParams(m[2] || ''));
+  else if (hash === '#/me') renderMe(screen);
+  else if ((m = hash.match(/^#\/fit\/(.+)$/))) renderFit(screen, decodeURIComponent(m[1]));
   else renderCloset(screen);
   view.replaceChildren(screen);
   paintTabs(hash);
 }
 
 function paintTabs(hash) {
-  const active = hash.startsWith('#/item/') ? '#/' : hash;
+  const active = hash.startsWith('#/item/') ? '#/' : hash === '#/me' ? '#/outfits' : hash === '#/insights' ? '#/more' : hash;
   tabbar.replaceChildren(...TABS.map(t => {
     const on = t.hash === active;
     return h('button', {
@@ -2816,6 +4754,7 @@ window.addEventListener('app:refresh', () => {
 async function boot() {
   try {
     await load();
+    await loadLooks();
   } catch (e) {
     console.error(e);
     view.replaceChildren(h('div', { class: 'empty' }, h('h2', {}, 'Could not open your wardrobe'),

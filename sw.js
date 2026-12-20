@@ -1,6 +1,9 @@
 // Offline support: always try the network first (so updates show up), fall back to the cached copy.
 // Your wardrobe data is in IndexedDB, not here. This only caches the app's own files.
-const CACHE = 'wardrobe-20261221-035005';
+const CACHE = 'wardrobe-20261221-045413';
+// The optional detection model (downloaded once, only if you allow it) is kept here so it works offline.
+const MODELS = 'wardrobe-models';
+const isModel = url => url.startsWith('https://cdn.jsdelivr.net/npm/@mediapipe/') || url.startsWith('https://storage.googleapis.com/mediapipe-models/');
 const SHELL = ['./', 'index.html', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -10,13 +13,14 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== MODELS).map(k => caches.delete(k))))
       .then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET') return;
+  if (isModel(req.url)) { e.respondWith(cacheFirst(req)); return; }
   if (new URL(req.url).origin !== self.location.origin) return;
   e.respondWith(networkFirst(req));
 });
@@ -38,4 +42,13 @@ function networkFirst(req) {
       if (!settled) { settled = true; resolve((await fromCache()) || Response.error()); }
     });
   });
+}
+
+async function cacheFirst(req) {
+  const cache = await caches.open(MODELS);
+  const hit = await cache.match(req);
+  if (hit) return hit;
+  const res = await fetch(req);
+  if (res.ok) cache.put(req, res.clone());
+  return res;
 }
