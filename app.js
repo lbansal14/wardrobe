@@ -1,4 +1,4 @@
-// Wardrobe app, built 20261221-160435 from wardrobe/app (edit those files, then run: ruby build.rb)
+// Wardrobe app, built 20261221-165259 from wardrobe/app (edit those files, then run: ruby build.rb)
 const __m = {};
 // ---- js/taxonomy.js ----
 __m['js/taxonomy.js'] = (() => {
@@ -64,7 +64,7 @@ const GROUPS = [
   { key: 'bottom', label: 'Bottomwear', emoji: '👖', types: ['Jeans', 'Trousers', 'Leggings', 'Jeggings', 'Treggings', 'Joggers', 'Track pants', 'Cargo pants', 'Shorts', 'Skirt', 'Palazzo', 'Culottes'], attrs: ['bottomStyle', 'rise', 'bottomLength', 'closure', 'fit', ...APPAREL], measures: ['waist', 'hip', 'outseam', 'inseam', 'rise', 'thigh'], wash: 2, washByType: { Jeans: 5, Trousers: 3, Leggings: 1, 'Cargo pants': 4, Skirt: 3 }, sizes: [...SZ_ALPHA, ...SZ_WAIST] },
   { key: 'dress', label: 'Dresses & jumpsuits', emoji: '👗', types: ['Dress', 'Maxi dress', 'Shirt dress', 'Gown', 'Jumpsuit', 'Playsuit', 'Dungarees'], attrs: ['dressLength', 'silhouette', 'sleeve', 'neck', 'fit', ...APPAREL], measures: ['length', 'chest', 'waist', 'hip', 'shoulder', 'sleeve'], wash: 1, washByType: { Gown: 3, Dungarees: 3 }, sizes: SZ_ALPHA },
   { key: 'coord', label: 'Co-ord sets', emoji: '🧩', types: ['Co-ord set', 'Shirt & trouser set', 'Top & skirt set', 'Tracksuit'], attrs: ['sleeve', 'neck', 'bottomStyle', 'fit', ...APPAREL], measures: ['length', 'chest', 'waist', 'outseam'], wash: 1, sizes: SZ_ALPHA },
-  { key: 'ethnic', label: 'Ethnic wear', emoji: '🪷', types: ['Kurti', 'Kurta', 'Kurta set', 'Salwar suit', 'Anarkali', 'Dress material (unstitched)', 'Saree', 'Blouse', 'Lehenga', 'Dupatta', 'Salwar', 'Churidar', 'Patiala', 'Sharara', 'Gharara', 'Ethnic skirt', 'Ethnic jacket', 'Nehru jacket', 'Sherwani', 'Dhoti'], attrs: ['ethnicLength', 'ethnicStyle', 'sleeve', 'neck', 'work', 'setContents', 'stitching', ...APPAREL], measures: ['length', 'chest', 'waist', 'hip', 'shoulder', 'sleeve', 'bottomLength'], wash: 2, washByType: { Lehenga: 4, Sherwani: 4, Dupatta: 3, 'Ethnic jacket': 6, 'Nehru jacket': 6, 'Dress material (unstitched)': 0 }, sizes: SZ_ALPHA },
+  { key: 'ethnic', label: 'Ethnic wear', emoji: '🪷', types: ['Kurti', 'Kurta', 'Kurta set', 'Lehenga set', 'Salwar suit', 'Anarkali', 'Dress material (unstitched)', 'Saree', 'Blouse', 'Lehenga', 'Dupatta', 'Salwar', 'Churidar', 'Patiala', 'Sharara', 'Gharara', 'Ethnic skirt', 'Ethnic jacket', 'Nehru jacket', 'Sherwani', 'Dhoti'], attrs: ['ethnicLength', 'ethnicStyle', 'sleeve', 'neck', 'work', 'setContents', 'stitching', ...APPAREL], measures: ['length', 'chest', 'waist', 'hip', 'shoulder', 'sleeve', 'bottomLength'], wash: 2, washByType: { Lehenga: 4, Sherwani: 4, Dupatta: 3, 'Ethnic jacket': 6, 'Nehru jacket': 6, 'Dress material (unstitched)': 0 }, sizes: SZ_ALPHA },
   { key: 'outer', label: 'Jackets & layers', emoji: '🧥', types: ['Jacket', 'Denim jacket', 'Leather jacket', 'Bomber jacket', 'Puffer jacket', 'Blazer', 'Coat', 'Trench coat', 'Shrug', 'Cardigan', 'Shacket', 'Waistcoat', 'Windcheater', 'Gilet'], attrs: ['sleeve', 'outerClosure', 'topLength', 'fit', 'hood', ...APPAREL], measures: ['length', 'chest', 'shoulder', 'sleeve'], wash: 8, washByType: { Shrug: 3, Cardigan: 4, Shacket: 4 }, sizes: SZ_ALPHA },
   { key: 'lingerie', label: 'Lingerie & innerwear', emoji: '🩱', types: ['Bra', 'Bralette', 'Sports bra', 'Panty', 'Lingerie set', 'Shapewear', 'Slip', 'Camisole', 'Thermal top', 'Thermal bottom', 'Vest', 'Socks', 'Nipple covers'], attrs: ['padding', 'wiring', 'coverage', ...APPAREL], measures: [], wash: 1, washByType: { Bra: 2, Shapewear: 2 }, sizes: [...SZ_ALPHA, ...SZ_BRA] },
   { key: 'lounge', label: 'Sleep & lounge', emoji: '🌙', types: ['Night suit', 'Night dress', 'Pyjama', 'Lounge pants', 'Lounge set', 'Shorts (lounge)', 'Robe'], attrs: ['sleeve', 'fit', ...APPAREL], measures: ['length', 'waist'], wash: 3, sizes: SZ_ALPHA },
@@ -320,6 +320,7 @@ function newItem(preset = {}) {
     retired: null,
     fit: null,             // try-on cut-out: { cutoutId, srcId, kind, body | anchors }
     set: '',               // name shared by the pieces of a set / co-ord (each piece is its own item)
+    wholeSet: false,       // this entry is the whole set as sold; its pieces are separate items with the same set name
     code: '',              // your own label, e.g. the row ID in the wardrobe sheet (W016)
     notes: '',
     ...preset,
@@ -365,6 +366,10 @@ function sourceLabel(item) {
 
 const isActive = i => i.status !== 'retired';
 const isReady = i => isActive(i) && (i.wash.state === 'clean' || i.wash.state === 'worn') && !i.flags.tailor && !i.flags.lent;
+
+// Sets: one optional "whole set" entry (as sold, with the shop photos) next to its pieces, which are items of their own.
+const piecesOf = name => (name ? state.items.filter(i => i.set === name && !i.wholeSet && isActive(i)) : []);
+const wholeOf = name => (name ? state.items.find(i => i.set === name && i.wholeSet) : null);
 
 // ---------- actions (mutate the item; caller saves) ----------
 function addWear(item, date = todayISO()) {
@@ -438,6 +443,7 @@ async function saveItem(item) {
   await db.put('items', structuredClone(item));
   const idx = state.items.findIndex(i => i.id === item.id);
   if (idx >= 0) state.items[idx] = item; else state.items.push(item);
+  await syncWholeSets([item]);
   markChanged();
 }
 
@@ -449,7 +455,21 @@ async function saveItems(items) {
     const idx = state.items.findIndex(i => i.id === item.id);
     if (idx >= 0) state.items[idx] = item; else state.items.push(item);
   }
+  await syncWholeSets(items);
   markChanged();
+}
+
+// A whole-set entry shows its pieces' wash state: in the wash if any piece is, needs a wash if any piece does.
+const WASH_RANK = { clean: 0, worn: 1, needs_wash: 2, laundry: 3 };
+async function syncWholeSets(changed) {
+  const touched = [];
+  for (const name of new Set(changed.filter(i => i.set).map(i => i.set))) {
+    const whole = wholeOf(name), pieces = piecesOf(name);
+    if (!whole || !pieces.length) continue;
+    const st = pieces.reduce((a, p) => ((WASH_RANK[p.wash.state] || 0) > WASH_RANK[a] ? p.wash.state : a), 'clean');
+    if (whole.wash.state !== st) { whole.wash = { ...whole.wash, state: st, auto: false }; whole.updatedAt = Date.now(); touched.push(whole); }
+  }
+  if (touched.length) await db.putMany('items', touched.map(i => structuredClone(i)));
 }
 
 async function deleteItem(id) {
@@ -665,7 +685,7 @@ function typesFor(groupKey) {
   return [...(g?.types || []), ...custom.filter(t => !(g?.types || []).includes(t))];
 }
 
-return { load, saveSettings, uid, todayISO, daysSince, newItem, normalize, washEveryOf, displayName, sourceLabel, addWear, removeWear, setWash, retire, restore, markChanged, saveItem, saveItems, deleteItem, byId, savePhoto, deletePhotos, cachedThumbUrl, thumbUrl, fullUrl, photoBlob, resetPhotoCache, isForgotten, matchesQuery, matchesFilters, viewItems, results, costPerWear, sortItems, facetCounts, activeFilterCount, distinct, typesFor, DEFAULT_SETTINGS, state, isActive, isReady, VIEWS, FACETS, FACET, SORTS };
+return { load, saveSettings, uid, todayISO, daysSince, newItem, normalize, washEveryOf, displayName, sourceLabel, addWear, removeWear, setWash, retire, restore, markChanged, saveItem, saveItems, syncWholeSets, deleteItem, byId, savePhoto, deletePhotos, cachedThumbUrl, thumbUrl, fullUrl, photoBlob, resetPhotoCache, isForgotten, matchesQuery, matchesFilters, viewItems, results, costPerWear, sortItems, facetCounts, activeFilterCount, distinct, typesFor, DEFAULT_SETTINGS, state, isActive, isReady, piecesOf, wholeOf, VIEWS, FACETS, FACET, SORTS };
 })();
 
 // ---- js/ui.js ----
@@ -1207,7 +1227,7 @@ return { makeZip, readZip };
 // ---- js/actions.js ----
 __m['js/actions.js'] = (() => {
 // Actions shared by several screens. Each one saves, refreshes the screen, and offers Undo.
-const { saveItems, addWear, removeWear, setWash, retire, restore, distinct, todayISO } = __m['js/store.js'];
+const { saveItems, addWear, removeWear, setWash, retire, restore, distinct, todayISO, piecesOf } = __m['js/store.js'];
 const { toast, choose, askText, refresh, plural } = __m['js/ui.js'];
 const { RETIRE_REASONS, WASH_LABEL } = __m['js/taxonomy.js'];
 
@@ -1225,17 +1245,28 @@ async function act(items, message, mutate) {
 
 const what = items => (items.length === 1 ? '' : plural(items.length, 'item') + ': ');
 
+// A whole-set entry stands for its pieces: wearing, washing or moving the set does the same to each piece.
+function withPieces(items) {
+  const all = new Map(items.map(i => [i.id, i]));
+  for (const i of items) if (i.wholeSet) piecesOf(i.set).forEach(p => all.set(p.id, p));
+  return [...all.values()];
+}
+const andPieces = (items, all) => (items.length === 1 && all.length > 1 ? `, with its ${plural(all.length - 1, 'piece')}` : '');
+
 function wearOn(items, date = todayISO()) {
   const label = date === todayISO() ? 'worn today' : 'worn on ' + date;
-  return act(items, `${what(items)}${items.length === 1 ? 'Marked ' : 'marked '}${label}`, i => addWear(i, date));
+  const all = withPieces(items);
+  return act(all, `${what(items)}${items.length === 1 ? 'Marked ' : 'marked '}${label}${andPieces(items, all)}`, i => addWear(i, date));
 }
 
 function unwear(items) {
-  return act(items, `${what(items)}Removed one wear`, i => removeWear(i));
+  const all = withPieces(items);
+  return act(all, `${what(items)}Removed one wear${andPieces(items, all)}`, i => removeWear(i));
 }
 
 function washTo(items, st) {
-  return act(items, `${what(items)}${WASH_LABEL[st]}`, i => setWash(i, st));
+  const all = withPieces(items);
+  return act(all, `${what(items)}${WASH_LABEL[st]}${andPieces(items, all)}`, i => setWash(i, st));
 }
 
 async function retireFlow(items) {
@@ -1261,7 +1292,7 @@ async function moveFlow(items) {
     suggestions: distinct(i => i.location),
   });
   if (loc === null) return false;
-  await act(items, loc ? `${what(items)}Moved to “${loc}”` : `${what(items)}Location cleared`, i => { i.location = loc; });
+  await act(withPieces(items), loc ? `${what(items)}Moved to “${loc}”` : `${what(items)}Location cleared`, i => { i.location = loc; });
   return true;
 }
 
@@ -1276,7 +1307,7 @@ return { act, wearOn, unwear, washTo, retireFlow, restoreItems, moveFlow, setFla
 __m['js/looks.js'] = (() => {
 // Outfits and "me" (the body clothes are tried on). Stored on the phone next to the items.
 const db = __m['js/db.js'];
-const { state, uid, todayISO, byId, displayName, isActive, isReady, markChanged } = __m['js/store.js'];
+const { state, uid, todayISO, byId, displayName, isActive, isReady, markChanged, piecesOf } = __m['js/store.js'];
 
 const looks = { outfits: [], me: null };
 
@@ -1347,7 +1378,7 @@ function slotOf(i) {
 function candidates(slot) {
   const own = i => slotOf(i) === slot;
   return state.items
-    .filter(i => isActive(i) && (own(i) || (slot === 'outer' && slotOf(i) === 'top')))
+    .filter(i => isActive(i) && !i.wholeSet && (own(i) || (slot === 'outer' && slotOf(i) === 'top')))
     .sort((a, b) => own(b) - own(a) || isReady(b) - isReady(a) || (b.createdAt || 0) - (a.createdAt || 0));
 }
 
@@ -1378,7 +1409,7 @@ function pickFor(item) {
   return p;
 }
 // Sets / co-ords: pieces are separate items that share item.set, so each can also be mixed with other clothes.
-const setPieces = name => (name ? state.items.filter(i => i.set === name && i.status !== 'retired') : []);
+const setPieces = piecesOf;
 function pickForItems(items) {
   const p = emptyPick();
   // dresses first, then top/bottom, so a set's own pieces win over each other in a sensible order
@@ -1443,165 +1474,6 @@ function shufflePick(pick, keep = new Set()) {
 }
 
 return { loadLooks, saveOutfits, saveMe, defaultMe, slotOf, candidates, emptyPick, newOutfit, setSlot, pickFor, pickForItems, pickedIds, slotItemIds, autoName, saveOutfit, deleteOutfit, addOutfitWear, shufflePick, looks, meReady, SLOTS, SLOT, setPieces, pickedItems, outfitName, outfitsWith };
-})();
-
-// ---- js/backup.js ----
-__m['js/backup.js'] = (() => {
-// Backup to a single .zip (details + photos) and restore from it.
-const db = __m['js/db.js'];
-const { state, load, saveSettings, todayISO, resetPhotoCache, normalize } = __m['js/store.js'];
-const { makeZip, readZip } = __m['js/zip.js'];
-const { looks, loadLooks, saveOutfits, saveMe } = __m['js/looks.js'];
-
-async function exportBackup() {
-  const photos = await db.getAll('photos');
-  const thumbs = await db.getAll('thumbs');
-  const enc = new TextEncoder();
-  const manifest = {
-    app: 'wardrobe',
-    format: 1,
-    exportedAt: new Date().toISOString(),
-    settings: { ...state.settings, lastBackupAt: 0, changesSinceBackup: 0 },
-    items: state.items,
-    outfits: looks.outfits,
-    me: looks.me,
-    photos: photos.map(p => ({ id: p.id, itemId: p.itemId, type: p.type })),
-  };
-  const files = [{ name: 'wardrobe.json', data: enc.encode(JSON.stringify(manifest)) }];
-  for (const p of photos) files.push({ name: `photos/${p.id}.jpg`, data: new Uint8Array(p.data) });
-  for (const t of thumbs) files.push({ name: `thumbs/${t.id}.jpg`, data: new Uint8Array(t.data) });
-  const blob = makeZip(files);
-  const name = `wardrobe-backup-${todayISO()}.zip`;
-  const file = new File([blob], name, { type: 'application/zip' });
-
-  let saved = false;
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file], title: 'Wardrobe backup' });
-      saved = true;
-    } catch (e) {
-      if (e.name === 'AbortError') return { saved: false, size: blob.size };
-    }
-  }
-  if (!saved) {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-  }
-  state.settings.lastBackupAt = Date.now();
-  state.settings.changesSinceBackup = 0;
-  await saveSettings();
-  return { saved: true, size: blob.size, items: state.items.length, photos: photos.length };
-}
-
-// How each piece is used on this phone. A merge never overwrites these.
-const USAGE = new Set(['id', 'createdAt', 'wears', 'wearLog', 'lastWorn', 'washEvery', 'wash', 'flags', 'favorite', 'status', 'retired', 'photoIds', 'fit']);
-// Kept from the phone when it has them, filled in from the file when it doesn't.
-const PHONE_FIRST = new Set(['location', 'notes']);
-const isEmpty = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
-
-// An item already on this phone + the same item from a file: new details and photos, same history.
-function mergeItem(cur, inc, { force = false } = {}) {
-  const out = { ...cur };
-  for (const [k, v] of Object.entries(inc)) {
-    if (USAGE.has(k) || isEmpty(v)) continue;
-    if (!force && PHONE_FIRST.has(k) && !isEmpty(cur[k])) continue;
-    if (k === 'source' || k === 'attrs' || k === 'measurements') {
-      out[k] = { ...(cur[k] || {}), ...Object.fromEntries(Object.entries(v).filter(([, x]) => !isEmpty(x))) };
-    } else out[k] = v;
-  }
-  out.photoIds = [...new Set([...(cur.photoIds || []), ...(inc.photoIds || [])])];
-  // a cut-out made on the phone wins; one that came from an earlier import is refreshed by a newer one
-  if (inc.fit && (!cur.fit || cur.fit.cutoutId === inc.fit.cutoutId)) out.fit = inc.fit;
-  out.updatedAt = Date.now();
-  return out;
-}
-
-// mode: 'replace' wipes this phone first; 'merge' adds new items and updates the ones already here (see mergeItem).
-async function importBackup(file, mode, onProgress = () => {}) {
-  const zip = await readZip(file);
-  const raw = await zip.read('wardrobe.json');
-  if (!raw) throw new Error('This file is not a wardrobe backup.');
-  const m = JSON.parse(new TextDecoder().decode(raw));
-  if (m.app !== 'wardrobe' || !Array.isArray(m.items)) throw new Error('This file is not a wardrobe backup.');
-
-  if (mode === 'replace') {
-    await db.clear('items');
-    await db.clear('photos');
-    await db.clear('thumbs');
-    resetPhotoCache();
-  }
-  const here = new Map(mode === 'replace' ? [] : state.items.map(i => [i.id, i]));
-
-  // items first, so only photos that end up in use are stored
-  let added = 0, updated = 0;
-  const final = [];
-  for (const inc of m.items) {
-    const cur = here.get(inc.id);
-    if (cur) { final.push(mergeItem(cur, inc)); updated++; } else { final.push(normalize(inc)); added++; }
-  }
-  // small fixes to items that may already be on the phone (e.g. a size filled in later); skipped if the item isn't here
-  for (const p of m.patches || []) {
-    const cur = here.get(p.id);
-    if (!cur || final.some(i => i.id === p.id)) continue;
-    final.push(mergeItem(cur, p.fields || {}, { force: true }));
-    updated++;
-  }
-  const used = new Set(final.flatMap(i => [...i.photoIds, i.fit?.cutoutId].filter(Boolean)));
-
-  const metas = (m.photos || []).filter(p => mode === 'replace' || used.has(p.id));
-  let done = 0;
-  for (const p of metas) {
-    const full = await zip.read(`photos/${p.id}.jpg`);
-    if (!full) continue;
-    let thumb = await zip.read(`thumbs/${p.id}.jpg`);
-    if (!thumb) thumb = full;
-    await db.put('photos', { id: p.id, itemId: p.itemId, type: p.type || 'image/jpeg', data: full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength) });
-    await db.put('thumbs', { id: p.id, itemId: p.itemId, type: p.thumbType || p.type || 'image/jpeg', data: thumb.buffer.slice(thumb.byteOffset, thumb.byteOffset + thumb.byteLength) });
-    done++;
-    if (done % 10 === 0) onProgress(`Restoring photos… ${done}/${metas.length}`);
-  }
-  await db.putMany('items', final);
-
-  const s = m.settings || {};
-  const merged = { ...state.settings };
-  if (mode === 'replace') Object.assign(merged, s, { lastBackupAt: state.settings.lastBackupAt, changesSinceBackup: 0 });
-  merged.customTypes = { ...(state.settings.customTypes || {}) };
-  for (const [g, list] of Object.entries(s.customTypes || {})) {
-    merged.customTypes[g] = [...new Set([...(merged.customTypes[g] || []), ...list])];
-  }
-  state.settings = merged;
-  await saveSettings();
-
-  // outfits: a backup updates outfits with the same id; an import from the sheet only adds ones not here yet
-  const incoming = Array.isArray(m.outfits) ? m.outfits : [];
-  let outfitsAdded = 0;
-  if (mode === 'replace') looks.outfits = incoming;
-  else {
-    const byKey = new Map(looks.outfits.map(o => [o.id, o]));
-    incoming.forEach(o => {
-      if (byKey.has(o.id) && m.kind === 'update') return;
-      if (!byKey.has(o.id)) outfitsAdded++;
-      byKey.set(o.id, o);
-    });
-    looks.outfits = [...byKey.values()];
-  }
-  await saveOutfits();
-  // "you, for try-on" only if this phone has none (or replacing)
-  if (m.me && (mode === 'replace' || !looks.me)) await saveMe(m.me);
-  else if (mode === 'replace' && !m.me && looks.me) { looks.me = null; await db.del('kv', 'me'); }
-
-  resetPhotoCache();
-  await load();
-  await loadLooks();
-  return { items: m.items.length, added, updated, outfits: outfitsAdded, photos: done, exportedAt: m.exportedAt };
-}
-
-return { exportBackup, importBackup };
 })();
 
 // ---- js/body.js ----
@@ -1791,76 +1663,6 @@ function smoothShape(ctx, pts) {
 return { defaultPoints, pointsFromML, garmentPointsFromML, levels, bodyLines, dummy, POINT_KEYS, POINT_LABEL, toPx };
 })();
 
-// ---- js/ml.js ----
-__m['js/ml.js'] = (() => {
-// Optional on-device detection (Google MediaPipe, free): finds the clothes and the body points in a photo.
-// The model files (about 30 MB) are downloaded once from the internet. Photos are processed on this phone
-// and never uploaded.
-const { state, saveSettings } = __m['js/store.js'];
-const { confirmDialog } = __m['js/ui.js'];
-
-const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
-const SEG_MODEL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite';
-const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task';
-
-// Segmentation classes.
-const CAT = { background: 0, hair: 1, skin: 2, face: 3, clothes: 4, other: 5 };
-
-let ready = null;
-
-const mlAllowed = () => !!state.settings.mlOk;
-
-// Ask once before downloading anything.
-async function askML() {
-  if (mlAllowed()) return true;
-  const ok = await confirmDialog(
-    'To find the clothes and body points by itself, the app downloads a free detection model from Google (about 30 MB, once). Your photos stay on this phone and are never uploaded. Without it you can do everything by hand.',
-    { title: 'Use automatic detection?', ok: 'Download & use', cancel: 'Not now' });
-  if (!ok) return false;
-  state.settings.mlOk = true;
-  await saveSettings();
-  return true;
-}
-
-function loadML() {
-  if (!ready) {
-    ready = (async () => {
-      const url = MP + '/vision_bundle.mjs';
-      const mp = await import(url);
-      const files = await mp.FilesetResolver.forVisionTasks(MP + '/wasm');
-      const [seg, pose] = await Promise.all([
-        mp.ImageSegmenter.createFromOptions(files, {
-          baseOptions: { modelAssetPath: SEG_MODEL, delegate: 'CPU' },
-          runningMode: 'IMAGE', outputCategoryMask: true, outputConfidenceMasks: false,
-        }),
-        mp.PoseLandmarker.createFromOptions(files, {
-          baseOptions: { modelAssetPath: POSE_MODEL, delegate: 'CPU' },
-          runningMode: 'IMAGE', numPoses: 1,
-        }),
-      ]);
-      return { seg, pose };
-    })().catch(e => { ready = null; throw e; });
-  }
-  return ready;
-}
-
-// -> { w, h, cats: Uint8Array (w*h class per pixel), lm: [{x, y, visibility}] in 0..1 of the image, or null }
-async function analyse(img) {
-  const { seg, pose } = await loadML();
-  const r = seg.segment(img);
-  const m = r.categoryMask;
-  const out = { w: m.width, h: m.height, cats: m.getAsUint8Array().slice(), lm: null };
-  m.close();
-  if (r.close) r.close();
-  const p = pose.detect(img);
-  const lm = p.landmarks && p.landmarks[0];
-  if (lm && lm[11] && lm[12] && (lm[11].visibility ?? 1) > 0.4 && (lm[12].visibility ?? 1) > 0.4) out.lm = lm.map(l => ({ x: l.x, y: l.y, v: l.visibility ?? 1 }));
-  return out;
-}
-
-return { askML, loadML, analyse, CAT, mlAllowed };
-})();
-
 // ---- js/tryon.js ----
 __m['js/tryon.js'] = (() => {
 // Draws an outfit on you (your photo or the dummy). Each cut-out garment is moved from the model's body
@@ -1883,6 +1685,7 @@ function loadImage(id) {
   return imgCache.get(id);
 }
 const forgetImage = id => imgCache.delete(id);
+const forgetAllImages = () => imgCache.clear();
 
 const ORDER = ['shoes', 'inner', 'bottom', 'top', 'one', 'outer', 'bag', 'extras'];
 const TUCKED = ['shoes', 'inner', 'top', 'bottom', 'one', 'outer', 'bag', 'extras'];
@@ -1952,7 +1755,7 @@ function place(item, img, lines, me) {
   const anchorY = slot === 'bottom' ? waistbandY(item, lines) : lines.shoulder.y - 3 * lines.pxcm;
   const hem0 = mapY(sh);
   let lengthUsed = false;
-  if (len && hem0 > anchorY + 10) {
+  if (len && !fit.rigid && hem0 > anchorY + 10) { // your own transparent pictures (fit.rigid) are never stretched
     const k = (len * lines.pxcm) / (hem0 - anchorY);
     if (k > 0.72 && k < 1.4) {
       const f0 = mapY;
@@ -2148,7 +1951,239 @@ function hitTest(boxes, x, y) {
   return inside;
 }
 
-return { loadImage, prepareBase, buildLayers, composite, hitTest, forgetImage };
+return { loadImage, prepareBase, buildLayers, composite, hitTest, forgetImage, forgetAllImages };
+})();
+
+// ---- js/backup.js ----
+__m['js/backup.js'] = (() => {
+// Backup to a single .zip (details + photos) and restore from it.
+const db = __m['js/db.js'];
+const { state, load, saveSettings, todayISO, resetPhotoCache, normalize, syncWholeSets } = __m['js/store.js'];
+const { makeZip, readZip } = __m['js/zip.js'];
+const { looks, loadLooks, saveOutfits, saveMe } = __m['js/looks.js'];
+const { forgetAllImages } = __m['js/tryon.js'];
+
+async function exportBackup() {
+  const photos = await db.getAll('photos');
+  const thumbs = await db.getAll('thumbs');
+  const enc = new TextEncoder();
+  const manifest = {
+    app: 'wardrobe',
+    format: 1,
+    exportedAt: new Date().toISOString(),
+    settings: { ...state.settings, lastBackupAt: 0, changesSinceBackup: 0 },
+    items: state.items,
+    outfits: looks.outfits,
+    me: looks.me,
+    photos: photos.map(p => ({ id: p.id, itemId: p.itemId, type: p.type })),
+  };
+  const files = [{ name: 'wardrobe.json', data: enc.encode(JSON.stringify(manifest)) }];
+  for (const p of photos) files.push({ name: `photos/${p.id}.jpg`, data: new Uint8Array(p.data) });
+  for (const t of thumbs) files.push({ name: `thumbs/${t.id}.jpg`, data: new Uint8Array(t.data) });
+  const blob = makeZip(files);
+  const name = `wardrobe-backup-${todayISO()}.zip`;
+  const file = new File([blob], name, { type: 'application/zip' });
+
+  let saved = false;
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: 'Wardrobe backup' });
+      saved = true;
+    } catch (e) {
+      if (e.name === 'AbortError') return { saved: false, size: blob.size };
+    }
+  }
+  if (!saved) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  state.settings.lastBackupAt = Date.now();
+  state.settings.changesSinceBackup = 0;
+  await saveSettings();
+  return { saved: true, size: blob.size, items: state.items.length, photos: photos.length };
+}
+
+// How each piece is used on this phone. A merge never overwrites these.
+const USAGE = new Set(['id', 'createdAt', 'wears', 'wearLog', 'lastWorn', 'washEvery', 'wash', 'flags', 'favorite', 'status', 'retired', 'photoIds', 'fit']);
+// Kept from the phone when it has them, filled in from the file when it doesn't.
+const PHONE_FIRST = new Set(['location', 'notes']);
+const isEmpty = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
+
+// An item already on this phone + the same item from a file: new details and photos, same history.
+function mergeItem(cur, inc, { force = false } = {}) {
+  const out = { ...cur };
+  for (const [k, v] of Object.entries(inc)) {
+    if (USAGE.has(k) || isEmpty(v)) continue;
+    if (!force && PHONE_FIRST.has(k) && !isEmpty(cur[k])) continue;
+    if (k === 'source' || k === 'attrs' || k === 'measurements') {
+      out[k] = { ...(cur[k] || {}), ...Object.fromEntries(Object.entries(v).filter(([, x]) => !isEmpty(x))) };
+    } else out[k] = v;
+  }
+  out.photoIds = [...new Set([...(cur.photoIds || []), ...(inc.photoIds || [])])];
+  // a cut-out made on the phone wins; one that came from an earlier import is refreshed by a newer one
+  if (inc.fit && (!cur.fit || cur.fit.cutoutId === inc.fit.cutoutId)) out.fit = inc.fit;
+  out.updatedAt = Date.now();
+  return out;
+}
+
+// mode: 'replace' wipes this phone first; 'merge' adds new items and updates the ones already here (see mergeItem).
+async function importBackup(file, mode, onProgress = () => {}) {
+  const zip = await readZip(file);
+  const raw = await zip.read('wardrobe.json');
+  if (!raw) throw new Error('This file is not a wardrobe backup.');
+  const m = JSON.parse(new TextDecoder().decode(raw));
+  if (m.app !== 'wardrobe' || !Array.isArray(m.items)) throw new Error('This file is not a wardrobe backup.');
+
+  if (mode === 'replace') {
+    await db.clear('items');
+    await db.clear('photos');
+    await db.clear('thumbs');
+    resetPhotoCache();
+  }
+  const here = new Map(mode === 'replace' ? [] : state.items.map(i => [i.id, i]));
+
+  // items first, so only photos that end up in use are stored
+  let added = 0, updated = 0;
+  const final = [];
+  for (const inc of m.items) {
+    const cur = here.get(inc.id);
+    if (cur) { final.push(mergeItem(cur, inc)); updated++; } else { final.push(normalize(inc)); added++; }
+  }
+  // small fixes to items that may already be on the phone (e.g. a size filled in later); skipped if the item isn't here
+  for (const p of m.patches || []) {
+    const cur = here.get(p.id);
+    if (!cur || final.some(i => i.id === p.id)) continue;
+    final.push(mergeItem(cur, p.fields || {}, { force: true }));
+    updated++;
+  }
+  const used = new Set(final.flatMap(i => [...i.photoIds, i.fit?.cutoutId].filter(Boolean)));
+
+  const metas = (m.photos || []).filter(p => mode === 'replace' || used.has(p.id));
+  let done = 0;
+  for (const p of metas) {
+    const full = await zip.read(`photos/${p.id}.jpg`);
+    if (!full) continue;
+    let thumb = await zip.read(`thumbs/${p.id}.jpg`);
+    if (!thumb) thumb = full;
+    await db.put('photos', { id: p.id, itemId: p.itemId, type: p.type || 'image/jpeg', data: full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength) });
+    await db.put('thumbs', { id: p.id, itemId: p.itemId, type: p.thumbType || p.type || 'image/jpeg', data: thumb.buffer.slice(thumb.byteOffset, thumb.byteOffset + thumb.byteLength) });
+    done++;
+    if (done % 10 === 0) onProgress(`Restoring photos… ${done}/${metas.length}`);
+  }
+  await db.putMany('items', final);
+
+  const s = m.settings || {};
+  const merged = { ...state.settings };
+  if (mode === 'replace') Object.assign(merged, s, { lastBackupAt: state.settings.lastBackupAt, changesSinceBackup: 0 });
+  merged.customTypes = { ...(state.settings.customTypes || {}) };
+  for (const [g, list] of Object.entries(s.customTypes || {})) {
+    merged.customTypes[g] = [...new Set([...(merged.customTypes[g] || []), ...list])];
+  }
+  state.settings = merged;
+  await saveSettings();
+
+  // outfits: a backup updates outfits with the same id; an import from the sheet only adds ones not here yet
+  const incoming = Array.isArray(m.outfits) ? m.outfits : [];
+  let outfitsAdded = 0;
+  if (mode === 'replace') looks.outfits = incoming;
+  else {
+    const byKey = new Map(looks.outfits.map(o => [o.id, o]));
+    incoming.forEach(o => {
+      if (byKey.has(o.id) && m.kind === 'update') return;
+      if (!byKey.has(o.id)) outfitsAdded++;
+      byKey.set(o.id, o);
+    });
+    looks.outfits = [...byKey.values()];
+  }
+  await saveOutfits();
+  // "you, for try-on" only if this phone has none (or replacing)
+  if (m.me && (mode === 'replace' || !looks.me)) await saveMe(m.me);
+  else if (mode === 'replace' && !m.me && looks.me) { looks.me = null; await db.del('kv', 'me'); }
+
+  resetPhotoCache();
+  forgetAllImages();
+  await load();
+  await syncWholeSets(state.items); // a whole-set entry shows its pieces' wash state
+  await loadLooks();
+  return { items: m.items.length, added, updated, outfits: outfitsAdded, photos: done, exportedAt: m.exportedAt };
+}
+
+return { exportBackup, importBackup };
+})();
+
+// ---- js/ml.js ----
+__m['js/ml.js'] = (() => {
+// Optional on-device detection (Google MediaPipe, free): finds the clothes and the body points in a photo.
+// The model files (about 30 MB) are downloaded once from the internet. Photos are processed on this phone
+// and never uploaded.
+const { state, saveSettings } = __m['js/store.js'];
+const { confirmDialog } = __m['js/ui.js'];
+
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
+const SEG_MODEL = 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite';
+const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task';
+
+// Segmentation classes.
+const CAT = { background: 0, hair: 1, skin: 2, face: 3, clothes: 4, other: 5 };
+
+let ready = null;
+
+const mlAllowed = () => !!state.settings.mlOk;
+
+// Ask once before downloading anything.
+async function askML() {
+  if (mlAllowed()) return true;
+  const ok = await confirmDialog(
+    'To find the clothes and body points by itself, the app downloads a free detection model from Google (about 30 MB, once). Your photos stay on this phone and are never uploaded. Without it you can do everything by hand.',
+    { title: 'Use automatic detection?', ok: 'Download & use', cancel: 'Not now' });
+  if (!ok) return false;
+  state.settings.mlOk = true;
+  await saveSettings();
+  return true;
+}
+
+function loadML() {
+  if (!ready) {
+    ready = (async () => {
+      const url = MP + '/vision_bundle.mjs';
+      const mp = await import(url);
+      const files = await mp.FilesetResolver.forVisionTasks(MP + '/wasm');
+      const [seg, pose] = await Promise.all([
+        mp.ImageSegmenter.createFromOptions(files, {
+          baseOptions: { modelAssetPath: SEG_MODEL, delegate: 'CPU' },
+          runningMode: 'IMAGE', outputCategoryMask: true, outputConfidenceMasks: false,
+        }),
+        mp.PoseLandmarker.createFromOptions(files, {
+          baseOptions: { modelAssetPath: POSE_MODEL, delegate: 'CPU' },
+          runningMode: 'IMAGE', numPoses: 1,
+        }),
+      ]);
+      return { seg, pose };
+    })().catch(e => { ready = null; throw e; });
+  }
+  return ready;
+}
+
+// -> { w, h, cats: Uint8Array (w*h class per pixel), lm: [{x, y, visibility}] in 0..1 of the image, or null }
+async function analyse(img) {
+  const { seg, pose } = await loadML();
+  const r = seg.segment(img);
+  const m = r.categoryMask;
+  const out = { w: m.width, h: m.height, cats: m.getAsUint8Array().slice(), lm: null };
+  m.close();
+  if (r.close) r.close();
+  const p = pose.detect(img);
+  const lm = p.landmarks && p.landmarks[0];
+  if (lm && lm[11] && lm[12] && (lm[11].visibility ?? 1) > 0.4 && (lm[12].visibility ?? 1) > 0.4) out.lm = lm.map(l => ({ x: l.x, y: l.y, v: l.visibility ?? 1 }));
+  return out;
+}
+
+return { askML, loadML, analyse, CAT, mlAllowed };
 })();
 
 // ---- js/points.js ----
@@ -2225,7 +2260,7 @@ return { pointEditor };
 // ---- js/views/closet.js ----
 __m['js/views/closet.js'] = (() => {
 // Closet: search, quick views, Myntra-style filters, sort, grid, and bulk actions.
-const { state, results, VIEWS, viewItems, FACETS, facetCounts, activeFilterCount, SORTS, displayName, byId, saveSettings } = __m['js/store.js'];
+const { state, results, VIEWS, viewItems, FACETS, facetCounts, activeFilterCount, SORTS, displayName, byId, saveSettings, piecesOf } = __m['js/store.js'];
 const { GROUPS } = __m['js/taxonomy.js'];
 const { h, mount, icon, navigate, openSheet, thumbEl, swatch, plural, choose, fmtDate, refresh } = __m['js/ui.js'];
 const { wearOn, washTo, retireFlow, moveFlow, restoreItems, act } = __m['js/actions.js'];
@@ -2366,6 +2401,7 @@ function renderCloset(root) {
       if (i.flags.lent) badges.push(['lent', 'Lent']);
     }
     const meta = [i.wears ? `Worn ${i.wears}×` : 'Not worn yet'];
+    if (i.wholeSet) meta.unshift(`Set of ${piecesOf(i.set).length}`);
     if (i.location) meta.push(i.location);
     const el = h('button', { class: 'card' + (sel ? ' selected' : ''), type: 'button', 'aria-label': displayName(i) },
       h('div', { class: 'card-media' },
@@ -2557,7 +2593,7 @@ return { renderCloset };
 // ---- js/views/item.js ----
 __m['js/views/item.js'] = (() => {
 // Item detail: photos, wear & wash, flags, location, details, purchase, find-online, history.
-const { state, byId, displayName, sourceLabel, washEveryOf, costPerWear, saveItem, deleteItem, newItem, fullUrl, photoBlob, todayISO, savePhoto, uid, distinct } = __m['js/store.js'];
+const { state, byId, displayName, sourceLabel, washEveryOf, costPerWear, saveItem, deleteItem, newItem, fullUrl, photoBlob, todayISO, savePhoto, uid, distinct, wholeOf } = __m['js/store.js'];
 const { GROUP, ATTRS, MEASURES, WASH_STATES, siteFromUrl } = __m['js/taxonomy.js'];
 const { h, mount, icon, navigate, goBack, openSheet, confirmDialog, choose, askText, toast, swatch, fmtDate, relDays, money, fromCm, plural, refresh, thumbEl } = __m['js/ui.js'];
 const { wearOn, unwear, washTo, retireFlow, restoreItems, moveFlow, act } = __m['js/actions.js'];
@@ -2582,7 +2618,7 @@ function renderItem(root, id) {
     gallery(i),
     h('div', { class: 'item-head' },
       h('h1', {}, displayName(i)),
-      h('p', { class: 'muted' }, [i.code, g?.label, i.type, i.brand, i.size && `Size ${i.size}`].filter(Boolean).join(' · '))),
+      h('p', { class: 'muted' }, [i.code, i.wholeSet ? 'Whole set' : g?.label, i.type, i.brand, i.size && `Size ${i.size}`].filter(Boolean).join(' · '))),
     retired ? h('div', { class: 'banner warn' }, icon('archive', 18),
       h('div', { class: 'banner-text' }, h('strong', {}, `Retired: ${i.retired?.reason || ''}`), h('span', {}, [i.retired?.date && fmtDate(i.retired.date), i.retired?.note].filter(Boolean).join(' · '))),
       h('div', { class: 'banner-actions' }, h('button', { class: 'btn small primary', type: 'button', onclick: () => restoreItems([i]) }, 'Restore'))) : null,
@@ -2686,6 +2722,16 @@ async function pickDate(i) {
 
 // Try-on: view this item on you inside an outfit, and the outfits it is already part of.
 function tryCard(i) {
+  if (i.wholeSet) {
+    // the set is shown on you with its pieces' cut-outs
+    const pieces = setPieces(i.set), ready = pieces.filter(p => p.fit?.cutoutId).length;
+    return h('section', { class: 'card-box try-box' },
+      h('div', { class: 'row gap8 wrap' },
+        h('button', { class: 'btn primary', type: 'button', disabled: !pieces.length, onclick: () => navigate('#/outfit/new?set=' + encodeURIComponent(i.set)) }, icon('person', 18), 'View the set on me')),
+      h('div', { class: 'try-line' }, pieces.length && ready === pieces.length
+        ? h('span', { class: 'small' }, icon('check', 14), ' Ready for try-on, using its pieces')
+        : h('span', { class: 'small muted' }, `${ready} of ${plural(pieces.length, 'piece')} ready for try-on`)));
+  }
   const fits = !!i.fit?.cutoutId;
   const outfits = outfitsWith(i.id);
   return h('section', { class: 'card-box try-box' },
@@ -2703,19 +2749,31 @@ function tryCard(i) {
         h('span', { class: 'mini-name' }, outfitName(o)))))) : null);
 }
 
-// Sets / co-ords: the other pieces, and wearing them together. Each piece is still its own item to mix freely.
+// Sets / co-ords: the whole set and its pieces. Each piece is still its own item to mix freely.
 function setCard(i) {
   if (!i.set) return null;
-  const others = setPieces(i.set).filter(x => x.id !== i.id);
+  const pieces = setPieces(i.set), whole = wholeOf(i.set);
+  const tile = (x, label) => h('button', { class: 'mini-card', type: 'button', onclick: () => navigate('#/item/' + x.id) },
+    h('div', { class: 'mini-collage' }, thumbEl(x, 'collage-img')),
+    h('span', { class: 'mini-name' }, label || displayName(x)));
+  const inCloset = h('button', { class: 'link-btn small', type: 'button', onclick: () => { state.ui.q = i.set; state.ui.filters = {}; state.ui.view = 'all'; navigate('#/'); } }, 'Show the set in the closet');
+  if (i.wholeSet) {
+    return h('section', { class: 'card-box' },
+      h('h3', {}, 'Pieces in this set'),
+      h('p', { class: 'muted small' }, pieces.length
+        ? `Each piece is also its own item, so you can mix it with your other clothes. Marking the set worn, washed or moved does the same to ${pieces.length === 1 ? 'the piece' : `all ${pieces.length} pieces`}.`
+        : 'No pieces yet: add each piece as its own item with the same set name.'),
+      pieces.length ? h('div', { class: 'strip' }, pieces.map(x => tile(x))) : null,
+      h('div', { class: 'row gap8 wrap mt8' }, inCloset));
+  }
+  const others = pieces.filter(x => x.id !== i.id);
   return h('section', { class: 'card-box' },
     h('h3', {}, 'Part of a set'),
-    h('p', { class: 'muted small' }, `${i.set}: ${plural(others.length + 1, 'piece')}. Wear them together, or mix this piece with your other clothes.`),
-    others.length ? h('div', { class: 'strip' }, others.map(x => h('button', { class: 'mini-card', type: 'button', onclick: () => navigate('#/item/' + x.id) },
-      h('div', { class: 'mini-collage' }, thumbEl(x, 'collage-img')),
-      h('span', { class: 'mini-name' }, displayName(x))))) : null,
+    h('p', { class: 'muted small' }, `${i.set}: ${plural(pieces.length, 'piece')}${whole ? ', and the whole set as one entry' : ''}. Wear them together, or mix this piece with your other clothes.`),
+    whole || others.length ? h('div', { class: 'strip' }, [whole ? tile(whole, 'Whole set') : null, ...others.map(x => tile(x))]) : null,
     h('div', { class: 'row gap8 wrap mt8' },
       others.length ? h('button', { class: 'btn small', type: 'button', onclick: () => navigate('#/outfit/new?set=' + encodeURIComponent(i.set)) }, icon('person', 16), 'Wear the whole set') : null,
-      h('button', { class: 'link-btn small', type: 'button', onclick: () => { state.ui.q = i.set; state.ui.filters = {}; state.ui.view = 'all'; navigate('#/'); } }, 'Show the set in the closet')));
+      inCloset));
 }
 
 function flagsCard(i) {
@@ -3230,6 +3288,7 @@ function renderEdit(root, id) {
     section('Set & sheet ID',
       field('Part of a set', h('div', {}, setInput, h('datalist', { id: 'dl-set' }, setNames.map(v => h('option', { value: v })))),
         'For a co-ord, suit or lehenga set: give every piece the same set name. Each piece stays its own item, so you can also wear it with other clothes.'),
+      toggle('This entry is the whole set', 'Turn on for one entry that shows the set as sold (shop photos, price). Its pieces stay separate items with the same set name. Marking it worn or washed does the same to its pieces.', () => !!draft.wholeSet, v => { draft.wholeSet = v; }),
       field('Sheet ID', codeInput, 'Optional: the row ID from your wardrobe sheet, e.g. W016.')),
     section('Notes', notes),
     h('div', { class: 'form-foot' }, isNew ? null : h('button', { class: 'btn', type: 'button', onclick: () => goBack('#/item/' + draft.id) }, 'Cancel'), nextBtn, saveBtn),
@@ -3253,6 +3312,7 @@ function renderEdit(root, id) {
       draft.size = draft.size.trim();
       draft.location = draft.location.trim();
       draft.set = (draft.set || '').trim();
+      if (!draft.set) draft.wholeSet = false;
       draft.code = (draft.code || '').trim();
       draft.source.url = (draft.source.url || '').trim();
       if (draft.source.url && !draft.source.site) draft.source.site = siteFromUrl(draft.source.url);
@@ -3310,13 +3370,14 @@ const { washTo, act } = __m['js/actions.js'];
 
 function renderCare(root) {
   const items = state.items.filter(isActive);
-  const needs = items.filter(i => i.wash.state === 'needs_wash');
-  const laundry = items.filter(i => i.wash.state === 'laundry');
+  const washable = items.filter(i => !i.wholeSet); // a whole set is washed as its pieces, which are listed
+  const needs = washable.filter(i => i.wash.state === 'needs_wash');
+  const laundry = washable.filter(i => i.wash.state === 'laundry');
   const tailor = items.filter(i => i.flags.tailor);
   const alter = items.filter(i => i.flags.alter && !i.flags.tailor);
   const repair = items.filter(i => i.flags.repair);
   const lent = items.filter(i => i.flags.lent);
-  const worn = items.filter(i => i.wash.state === 'worn');
+  const worn = washable.filter(i => i.wash.state === 'worn');
 
   const row = (i, meta, actions) => h('div', { class: 'list-row' },
     h('button', { class: 'list-main', type: 'button', onclick: () => navigate('#/item/' + i.id) },
@@ -3494,7 +3555,7 @@ const { h, mount, icon, navigate, choose, confirmDialog, askText, toast, chipGro
 const { exportBackup, importBackup } = __m['js/backup.js'];
 const { looks } = __m['js/looks.js'];
 
-const APP_VERSION = '1.2 · Sets & sheet import';
+const APP_VERSION = '1.3 · Whole sets';
 
 function renderSettings(root) {
   const s = state.settings;
