@@ -1,4 +1,4 @@
-// Wardrobe app, built 20261221-165259 from wardrobe/app (edit those files, then run: ruby build.rb)
+// Wardrobe app, built 20261221-135743 from wardrobe/app (edit those files, then run: ruby build.rb)
 const __m = {};
 // ---- js/taxonomy.js ----
 __m['js/taxonomy.js'] = (() => {
@@ -1307,7 +1307,7 @@ return { act, wearOn, unwear, washTo, retireFlow, restoreItems, moveFlow, setFla
 __m['js/looks.js'] = (() => {
 // Outfits and "me" (the body clothes are tried on). Stored on the phone next to the items.
 const db = __m['js/db.js'];
-const { state, uid, todayISO, byId, displayName, isActive, isReady, markChanged, piecesOf } = __m['js/store.js'];
+const { state, uid, todayISO, byId, displayName, isActive, isReady, markChanged, piecesOf, deletePhotos } = __m['js/store.js'];
 
 const looks = { outfits: [], me: null };
 
@@ -1443,6 +1443,8 @@ async function saveOutfit(o) {
   await saveOutfits();
 }
 async function deleteOutfit(id) {
+  const gone = looks.outfits.find(o => o.id === id);
+  if (gone?.styled?.length) await deletePhotos(gone.styled.map(p => p.id));
   looks.outfits = looks.outfits.filter(o => o.id !== id);
   await saveOutfits();
 }
@@ -1954,6 +1956,151 @@ function hitTest(boxes, x, y) {
 return { loadImage, prepareBase, buildLayers, composite, hitTest, forgetImage, forgetAllImages };
 })();
 
+// ---- js/style.js ----
+__m['js/style.js'] = (() => {
+// "Style with ChatGPT": gets the pictures and the message ready for one outfit. Nothing is sent from here;
+// the outfit screen hands them to the phone's share menu, and only when the user taps Send.
+const { displayName, photoBlob } = __m['js/store.js'];
+const { looks, SLOTS, SLOT, slotOf, pickedItems } = __m['js/looks.js'];
+const { loadImage } = __m['js/tryon.js'];
+const db = __m['js/db.js'];
+
+// Innerwear is never part of it.
+const styleItems = pick => {
+  const order = SLOTS.map(s => s.key);
+  return pickedItems(pick).filter(i => i.group !== 'lingerie')
+    .map(i => ({ item: i, slot: pick.outer === i.id ? 'outer' : slotOf(i) }))
+    .sort((a, b) => order.indexOf(a.slot) - order.indexOf(b.slot));
+};
+const pickKey = pick => pickedItems(pick).map(i => i.id).sort().join(',');
+
+// The original front photo, never our own cut-out: rough cut-outs give rough results.
+// The exception is a transparent picture the user made (rigid), which is the best one there is.
+async function bestPhoto(item) {
+  // Kids' sizes are photographed on children, so those photos are never sent; the description goes instead.
+  const kids = /\bkids?\b|\bgirls?\b|\bboys?\b|\d\s*-\s*\d+\s*y/i.test(item.size || '');
+  const ids = item.fit?.rigid ? item.photoIds : kids ? [] : [item.fit?.srcId, ...item.photoIds];
+  for (const id of ids.filter(Boolean)) {
+    try { const img = await loadImage(id); return { key: `${img.naturalWidth}x${img.naturalHeight}:${(await photoBlob(id)).size}`, img }; } catch { /* try the next one */ }
+  }
+  return null;
+}
+
+// One picture with every piece side by side, numbered to match the message.
+async function clothesSheet(list) {
+  const imgs = await Promise.all(list.map(e => bestPhoto(e.item)));
+  const cells = [];
+  list.forEach((e, k) => {
+    if (!imgs[k]) return;
+    const label = `${k + 1}. ${SLOT[e.slot].label.toUpperCase()}`;
+    const same = cells.find(c => c.key === imgs[k].key);   // a set's top and bottom often have copies of one photo
+    if (same) same.label += '  +  ' + label; else cells.push({ ...imgs[k], label });
+  });
+  const missing = list.filter((e, k) => !imgs[k]).map(e => e.item);
+  if (!cells.length) return { blob: null, missing };
+  const cols = cells.length === 1 ? 1 : cells.length <= 4 ? 2 : 3;
+  const cw = cols === 3 ? 600 : 760, ch = Math.round(cw * 1.3), bar = 64, gap = 16;
+  const rows = Math.ceil(cells.length / cols);
+  const c = document.createElement('canvas');
+  c.width = cols * cw + (cols + 1) * gap;
+  c.height = rows * (ch + bar) + (rows + 1) * gap;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, c.width, c.height);
+  cells.forEach((cell, k) => {
+    const x = gap + (k % cols) * (cw + gap), y = gap + Math.floor(k / cols) * (ch + bar + gap);
+    const s = Math.min(cw / cell.img.naturalWidth, ch / cell.img.naturalHeight);
+    const w = cell.img.naturalWidth * s, hh = cell.img.naturalHeight * s;
+    ctx.fillStyle = '#222222'; ctx.fillRect(x, y, cw, bar);
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 32px system-ui, sans-serif'; ctx.textBaseline = 'middle';
+    ctx.fillText(cell.label, x + 20, y + bar / 2, cw - 40);
+    ctx.drawImage(cell.img, x + (cw - w) / 2, y + bar + (ch - hh) / 2, w, hh);
+  });
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+  return { blob, missing };
+}
+
+const DETAILS = ['neck', 'sleeve', 'topLength', 'dressLength', 'ethnicLength', 'bottomLength', 'bottomStyle', 'fit', 'silhouette', 'pattern', 'fabric'];
+function describe(i) {
+  const a = i.attrs || {};
+  const words = DETAILS.map(k => [k, a[k]]).filter(([, v]) => v && v.length)
+    .map(([k, v]) => { const t = [].concat(v).join(', ').toLowerCase(); return k === 'neck' ? `${t} neck` : k === 'sleeve' ? (t === 'sleeveless' ? t : `${t} sleeves`) : k === 'fit' ? `${t} fit` : t === 'full' ? 'full length' : t; });
+  const m = i.measurements || {};
+  const len = m.length || m.outseam || m.bottomLength;
+  if (len) words.push(`about ${Math.round(len)} cm long`);
+  return displayName(i) + (words.length ? ` (${words.join('; ')})` : '');
+}
+
+// Main parts of an outfit that were not picked, and what can be worn there instead.
+const FILL = {
+  top: ['a plain white top', 'a plain black top'],
+  bottom: ['plain blue jeans', 'plain black trousers', 'a plain black skirt'],
+  shoes: ['simple neutral shoes', 'white sneakers', 'simple heels'],
+};
+const AI_PICKS = 'ChatGPT decides';
+const PART = { top: 'top', bottom: 'bottom', shoes: 'footwear' };
+const missingParts = list => {
+  const has = slot => list.some(e => e.slot === slot);
+  return (has('one') ? ['shoes'] : ['top', 'bottom', 'shoes']).filter(s => !has(s));
+};
+const defaultFill = (list, part) => (list.some(e => e.item.group === 'ethnic') ? AI_PICKS : FILL[part][0]);
+
+const NOUN = { outer: 'layer', top: 'top', one: 'one-piece', bottom: 'bottom', shoes: 'footwear', bag: 'bag', extras: 'accessory' };
+const noun = e => (e.item.type || NOUN[e.slot]).toLowerCase();
+
+// who: 'model' = a made-up person, 'me' = the user's own try-on photo, sent as the first picture.
+// fill: { top|bottom|shoes: what to wear there } for the parts that were not picked.
+function styleMessage(list, { who, tuck, missing = [], fill = {} }) {
+  const me = looks.me;
+  const body = me ? [me.heightCm && `${me.heightCm} cm tall`, me.bust && `bust ${me.bust} cm`, me.waist && `waist ${me.waist} cm`, me.hip && `hips ${me.hip} cm`].filter(Boolean).join(', ') : '';
+  const sheet = who === 'me' ? 'second picture' : 'attached picture';
+  const n = slot => { const k = list.findIndex(e => e.slot === slot); return k < 0 ? null : `the ${noun(list[k])} (${k + 1})`; };
+  const pair = [];
+  const main = n('one') || [n('top') && n('top') + (n('bottom') ? (tuck ? ' tucked into ' : ' worn untucked over ') + n('bottom') : ''), !n('top') && n('bottom')].filter(Boolean)[0];
+  if (main) pair.push(main);
+  if (n('outer')) pair.push(n('outer') + (main ? ' on top of that, open if it opens at the front' : ''));
+  if (n('shoes')) pair.push(n('shoes') + ' on her feet');
+  if (n('bag')) pair.push(n('bag') + ' carried');
+  list.forEach((e, k) => { if (e.slot === 'extras') pair.push(`the ${noun(e)} (${k + 1})` + (e.item.type === 'Dupatta' ? ' draped over one shoulder' : '')); });
+  const gaps = missingParts(list);
+  const lines = [
+    who === 'me'
+      ? 'Make one realistic full-body photo of the person in the first picture wearing the outfit below. Keep her face, hair, skin tone and body shape the same.'
+      : 'Make one realistic full-body photo of an adult woman wearing the outfit below. Invent her: she should not look like any real person, or like the shop models in the picture.',
+    body ? `Her body: ${body}.` : null,
+    '',
+    missing.length === list.length ? 'THE CLOTHES (no photos, go by the descriptions):' : `WHAT TO TAKE from each numbered photo in the ${sheet}:`,
+    ...list.map((e, k) => (missing.includes(e.item)
+      ? `${k + 1}. ${describe(e.item)}. There is no photo of this one, so go by this description.`
+      : `${k + 1}. Only the ${noun(e)}: ${describe(e.item)}. Ignore everything else in that photo.`)),
+    '',
+    `HOW TO PAIR THEM: ${pair.join('; ')}.`,
+    ...gaps.map(s => (!fill[s] || fill[s] === AI_PICKS
+      ? `No ${PART[s]} is chosen: pick one that goes well with these pieces, plain and simple so they stand out.`
+      : `No ${PART[s]} is chosen: use ${fill[s]}.`)),
+    '',
+    'Copy each chosen piece exactly: same colour, print, neckline, sleeves and length. Do not swap pieces between photos, and do not add other clothes, bags or jewellery.',
+    'Standing, facing the camera, head to feet in frame, plain light background, soft daylight, portrait shape. Just the one photo: no text, no collage.',
+  ];
+  return lines.filter(l => l !== null).join('\n');
+}
+
+// The outfit that was sent to ChatGPT, kept so it's still here if the phone closes the app meanwhile.
+const getDraft = () => db.get('kv', 'styleDraft');
+const setDraft = (o, isNew) => db.put('kv', { o, isNew, at: Date.now() }, 'styleDraft');
+const clearDraft = () => db.del('kv', 'styleDraft');
+
+async function styleFiles(list, who) {
+  const { blob, missing } = await clothesSheet(list);
+  const files = [];
+  const mine = who === 'me' && looks.me?.photoId ? await photoBlob(looks.me.photoId) : null;
+  if (mine) files.push(new File([mine], '1-me.jpg', { type: mine.type }));
+  if (blob) files.push(new File([blob], (mine ? '2-' : '') + 'clothes.jpg', { type: 'image/jpeg' }));
+  return { files, missing };
+}
+
+return { clothesSheet, styleMessage, styleFiles, styleItems, pickKey, FILL, AI_PICKS, missingParts, defaultFill, getDraft, setDraft, clearDraft };
+})();
+
 // ---- js/backup.js ----
 __m['js/backup.js'] = (() => {
 // Backup to a single .zip (details + photos) and restore from it.
@@ -2062,6 +2209,8 @@ async function importBackup(file, mode, onProgress = () => {}) {
     updated++;
   }
   const used = new Set(final.flatMap(i => [...i.photoIds, i.fit?.cutoutId].filter(Boolean)));
+  (m.outfits || []).forEach(o => (o.styled || []).forEach(p => used.add(p.id)));   // pictures made with ChatGPT
+  if (m.me?.photoId && !looks.me) used.add(m.me.photoId);                          // "me" comes along only if this phone has none
 
   const metas = (m.photos || []).filter(p => mode === 'replace' || used.has(p.id));
   let done = 0;
@@ -2096,7 +2245,8 @@ async function importBackup(file, mode, onProgress = () => {}) {
     incoming.forEach(o => {
       if (byKey.has(o.id) && m.kind === 'update') return;
       if (!byKey.has(o.id)) outfitsAdded++;
-      byKey.set(o.id, o);
+      const both = [...(byKey.get(o.id)?.styled || []), ...(o.styled || [])];
+      byKey.set(o.id, both.length ? { ...o, styled: [...new Map(both.map(p => [p.id, p])).values()].sort((a, b) => a.at - b.at) } : o);
     });
     looks.outfits = [...byKey.values()];
   }
@@ -3555,7 +3705,7 @@ const { h, mount, icon, navigate, choose, confirmDialog, askText, toast, chipGro
 const { exportBackup, importBackup } = __m['js/backup.js'];
 const { looks } = __m['js/looks.js'];
 
-const APP_VERSION = '1.3 · Whole sets';
+const APP_VERSION = '1.4 · AI look';
 
 function renderSettings(root) {
   const s = state.settings;
@@ -3605,7 +3755,7 @@ h('section', { class: 'card-box' },
 
     h('section', { class: 'card-box' },
       h('h3', {}, icon('download', 18), ' Backup'),
-      h('p', {}, 'Everything is stored only on this phone, so nothing is uploaded anywhere. If the phone is lost or the browser data is cleared, it’s gone. Save a backup now and then. It’s one file with all details and photos. Keep it in Google Drive, iCloud Drive, or send it to yourself.'),
+      h('p', {}, 'Everything is stored only on this phone. Nothing is uploaded unless you share it yourself. If the phone is lost or the browser data is cleared, it’s gone. Save a backup now and then. It’s one file with all details and photos. Keep it in Google Drive, iCloud Drive, or send it to yourself.'),
       h('p', { class: 'muted small' }, `Last backup: ${lastBackup}${s.changesSinceBackup ? ` · ${plural(s.changesSinceBackup, 'change')} since` : ''}`),
       h('div', { class: 'row wrap gap8' },
         h('button', { class: 'btn primary', type: 'button', onclick: doBackup }, icon('download', 18), 'Save backup'),
@@ -3649,7 +3799,7 @@ h('section', { class: 'card-box' },
       h('p', { class: 'muted small' }, 'Removes all items and photos from this phone. Save a backup first if you might want them back.'),
       h('button', { class: 'btn danger', type: 'button', onclick: wipe }, 'Delete all data')),
 
-    h('p', { class: 'muted small center' }, `Wardrobe ${APP_VERSION}. Your data never leaves this device.`),
+    h('p', { class: 'muted small center' }, `Wardrobe ${APP_VERSION}. Your data stays on this device, except what you choose to share.`),
   );
 }
 
@@ -3681,7 +3831,7 @@ async function wipe() {
   const typed = await askText({ title: 'Delete all data?', label: `This deletes ${plural(state.items.length, 'item')} and all photos from this phone and cannot be undone. Type DELETE to confirm.`, placeholder: 'DELETE', ok: 'Delete everything' });
   if (typed !== 'DELETE') { if (typed !== null) toast('Not deleted. You need to type DELETE.'); return; }
   await db.clear('items'); await db.clear('photos'); await db.clear('thumbs');
-  await db.del('kv', 'outfits'); await db.del('kv', 'me');
+  await db.del('kv', 'outfits'); await db.del('kv', 'me'); await db.del('kv', 'styleDraft');
   looks.outfits = []; looks.me = null;
   resetPhotoCache();
   state.items = [];
@@ -3714,8 +3864,9 @@ return { renderSettings };
 // ---- js/views/outfits.js ----
 __m['js/views/outfits.js'] = (() => {
 // Saved outfits, plus the way in to "you, for try-on".
-const { state, isReady } = __m['js/store.js'];
+const { state, isReady, thumbUrl } = __m['js/store.js'];
 const { looks, outfitName, pickedItems, meReady } = __m['js/looks.js'];
+const { pickKey, getDraft, clearDraft } = __m['js/style.js'];
 const { h, mount, icon, navigate, thumbEl, plural, relDays, chipGroup } = __m['js/ui.js'];
 
 function renderOutfits(root) {
@@ -3736,17 +3887,37 @@ function renderOutfits(root) {
     } else if (!shown.length) list.replaceChildren(h('p', { class: 'muted' }, 'No outfits for this occasion yet.'));
   }
 
+  // the newest AI picture, if it still shows the same pieces
+  function cover(o) {
+    const pic = (o.styled || []).filter(p => p.pick === pickKey(o.pick)).pop();
+    if (!pic) return null;
+    const img = h('img', { alt: '' });
+    thumbUrl(pic.id).then(u => { if (u) img.src = u; });
+    return h('div', { class: 'collage ai-cover' }, img);
+  }
+
   function card(o) {
     const items = pickedItems(o.pick);
     const ready = items.length && items.every(isReady);
     const gone = Object.values(o.pick).flat().filter(Boolean).length - items.length;
     return h('button', { class: 'outfit-card', type: 'button', onclick: () => navigate('#/outfit/' + o.id) },
-      h('div', { class: 'collage n' + Math.min(4, items.length) }, items.slice(0, 4).map(i => thumbEl(i, 'collage-img'))),
+      cover(o) || h('div', { class: 'collage n' + Math.min(4, items.length) }, items.slice(0, 4).map(i => thumbEl(i, 'collage-img'))),
       h('div', { class: 'outfit-info' },
         h('strong', { class: 'outfit-name' }, outfitName(o)),
         h('span', { class: 'muted small' }, [o.wears ? `Worn ${plural(o.wears, 'time')}` : 'Not worn yet', o.lastWorn && relDays(o.lastWorn)].filter(Boolean).join(' · ')),
         ready ? h('span', { class: 'pill ok' }, 'Ready to wear') : h('span', { class: 'pill' }, gone ? 'A piece was deleted' : 'A piece needs washing')));
   }
+
+  // an outfit was sent to ChatGPT and its picture hasn't come back yet
+  const waiting = h('div', {});
+  getDraft().then(d => {
+    if (!d || !pickedItems(d.o.pick).length || (!d.isNew && !looks.outfits.some(o => o.id === d.o.id))) return;
+    mount(waiting, h('div', { class: 'banner mt8' }, icon('sparkle', 18),
+      h('div', { class: 'banner-text' }, h('strong', {}, 'Got the picture from ChatGPT?'), h('span', {}, outfitName(d.o))),
+      h('div', { class: 'banner-actions' },
+        h('button', { class: 'btn small primary', type: 'button', onclick: () => navigate(`#/outfit/${d.isNew ? 'new' : d.o.id}?draft=1`) }, 'Add it'),
+        h('button', { class: 'btn small', type: 'button', onclick: async () => { await clearDraft(); waiting.replaceChildren(); } }, 'Dismiss'))));
+  });
 
   const occs = [...new Set(looks.outfits.flatMap(o => o.occasions || []))];
   mount(root,
@@ -3761,6 +3932,7 @@ function renderOutfits(root) {
           ? `${me.heightCm} cm${me.bust ? ` · ${me.bust}-${me.waist || '?'}-${me.hip || '?'}` : ''} · tap to change`
           : 'Use your photo, or a dummy with your height and measurements')),
       icon('back', 18, 'flip')),
+    waiting,
     looks.outfits.length ? h('button', { class: 'btn primary big wide', type: 'button', onclick: () => navigate('#/outfit/new') }, icon('plus', 20), 'Create an outfit') : null,
     occs.length ? chipGroup({ options: occs, selected: occ, wrap: false, onChange: v => { occ = v; state.ui.outfitOcc = v; paint(); } }) : null,
     list);
@@ -3773,13 +3945,15 @@ return { renderOutfits };
 // ---- js/views/outfit.js ----
 __m['js/views/outfit.js'] = (() => {
 // Outfit builder: pick a piece for each slot (layer, top, dress, bottom, shoes, bag…) and see it on you.
-const { state, byId, displayName, isReady, todayISO, thumbUrl, saveItems, addWear } = __m['js/store.js'];
+const { state, byId, displayName, isReady, todayISO, thumbUrl, fullUrl, photoBlob, savePhoto, deletePhotos, saveSettings, uid, saveItems, addWear } = __m['js/store.js'];
 const { OCCASIONS, WASH_LABEL } = __m['js/taxonomy.js'];
 const { looks, SLOTS, slotOf, candidates, emptyPick, newOutfit, setSlot, pickFor, pickedItems, slotItemIds, outfitName, autoName, saveOutfit, deleteOutfit, addOutfitWear, shufflePick, meReady, setPieces, pickForItems } = __m['js/looks.js'];
+const { styleItems, styleFiles, styleMessage, pickKey, missingParts, defaultFill, FILL, AI_PICKS, setDraft, clearDraft } = __m['js/style.js'];
+const { processPhoto } = __m['js/images.js'];
 const { prepareBase, buildLayers, composite, hitTest, loadImage } = __m['js/tryon.js'];
 const { h, mount, icon, navigate, goBack, toast, openSheet, confirmDialog, choose, chipGroup, thumbEl, setLeaveGuard, refresh, plural, relDays } = __m['js/ui.js'];
 
-function renderOutfit(root, id, params) {
+function renderOutfit(root, id, params, draft) {
   const existing = id !== 'new' ? looks.outfits.find(o => o.id === id) : null;
   if (id !== 'new' && !existing) {
     mount(root, h('div', { class: 'empty' }, h('h2', {}, 'Outfit not found'),
@@ -3788,23 +3962,27 @@ function renderOutfit(root, id, params) {
   }
   const startItem = params.get('item') ? byId(params.get('item')) : null;
   const startSet = params.get('set') ? setPieces(params.get('set')) : [];
-  const o = existing ? structuredClone(existing)
+  const o = draft ? structuredClone(draft) : existing ? structuredClone(existing)
     : newOutfit(startSet.length ? pickForItems(startSet) : startItem ? pickFor(startItem) : emptyPick());
   if (!existing && startSet.length) o.name = params.get('set');
   if (!existing && params.get('shuffle')) o.pick = shufflePick(o.pick);
   const pinned = new Set(startSet.length ? startSet.map(slotOf) : startItem ? [slotOf(startItem)] : []);
-  let dirty = false;
+  let dirty = !!draft;
   const isNew = !existing;
-  let mode = state.ui.outfitMode || 'me';           // 'me' | 'flat'
+  let mode = state.ui.outfitMode || 'me';           // 'me' | 'flat' | 'ai'
+  if (draft) mode = 'ai';
+  else if (mode === 'ai' && !o.styled?.length) mode = 'me';
   let adjusting = false, selected = null;
-  setLeaveGuard(() => !dirty || isNew && !pickedItems(o.pick).length || confirm('Leave without saving this outfit?'));
+  let pending = null;                               // picture brought back from ChatGPT, not kept yet
+  setLeaveGuard(() => pending ? confirm('Leave without saving the picture?') : !dirty || isNew && !pickedItems(o.pick).length || confirm('Leave without saving this outfit?'));
 
   // ---------- canvas ----------
   const canvas = h('canvas', { class: 'look-canvas', 'aria-label': 'Outfit preview' });
   const ctx = canvas.getContext('2d');
-  const stage = h('div', { class: 'look-stage' }, canvas);
+  const aiBox = h('div', {});
+  const stage = h('div', { class: 'look-stage' }, canvas, aiBox);
   const below = h('div', { class: 'look-below' });
-  const modeSeg = h('div', { class: 'seg seg2', role: 'group', 'aria-label': 'Preview' });
+  const modeSeg = h('div', { class: 'seg seg3', role: 'group', 'aria-label': 'Preview' });
   const slotsBox = h('div', { class: 'slots' });
   const titleEl = h('div', { class: 'bar-title' });
   const foot = h('div', { class: 'form-foot look-foot' });
@@ -3814,13 +3992,16 @@ function renderOutfit(root, id, params) {
   function paintTitle() { titleEl.textContent = (isNew ? 'New outfit' : outfitName(o)) + (dirty && !isNew ? ' •' : ''); }
 
   function paintMode() {
-    modeSeg.replaceChildren(...[['me', 'On me', 'person'], ['flat', 'Flat lay', 'image']].map(([k, label, ic]) =>
+    modeSeg.replaceChildren(...[['me', 'On me', 'person'], ['flat', 'Flat lay', 'image'], ['ai', 'AI look', 'sparkle']].map(([k, label, ic]) =>
       h('button', { class: 'seg-btn' + (mode === k ? ' on' : ''), type: 'button', 'aria-pressed': String(mode === k), onclick: () => { mode = k; state.ui.outfitMode = k; adjusting = false; selected = null; paintMode(); draw(); } }, icon(ic, 16), label)));
   }
 
   async function draw() {
     const seq = ++renderSeq;
     const items = pickedItems(o.pick);
+    canvas.style.display = mode === 'ai' ? 'none' : '';
+    if (mode !== 'ai') aiBox.replaceChildren();
+    if (mode === 'ai') { stage.classList.remove('adjusting'); await paintAi(seq); return; }
     if (mode === 'flat') {
       stage.classList.remove('adjusting');
       await flatLay(canvas, items, o.tuck);
@@ -3884,6 +4065,161 @@ function renderOutfit(root, id, params) {
     if (base && !base.photo && res.layers.length) parts.push(h('p', { class: 'muted small' }, 'Shown on the dummy at real size. Add your photo in “Change me” to see it on you.'));
     below.replaceChildren(...parts);
   }
+  // ---------- AI look: a picture made in ChatGPT from this outfit's photos ----------
+  let shownId = null;
+  async function paintAi(seq) {
+    if (pending) {
+      aiBox.replaceChildren(h('img', { class: 'look-ai', src: pending.url, alt: 'New picture, not saved yet' }));
+      below.replaceChildren(
+        h('button', { class: 'btn primary wide', type: 'button', onclick: savePending }, icon('check', 18), isNew ? 'Save as outfit' : 'Save to this outfit'),
+        h('div', { class: 'row wrap gap8' },
+          h('button', { class: 'btn small', type: 'button', onclick: () => { dropPending(); draw(); styleFlow(); } }, icon('sparkle', 16), 'Try again'),
+          h('button', { class: 'btn small', type: 'button', onclick: async () => { dropPending(); await clearDraft(); draw(); toast('Picture not kept'); } }, icon('trash', 16), 'Don’t keep')),
+        h('p', { class: 'muted small' }, isNew ? 'Love it? Save it, and this outfit goes into your Outfits with this picture. Nothing is saved until you do.' : 'Not saved yet.'));
+      return;
+    }
+    const pics = o.styled || [];
+    const cur = pics.find(p => p.id === shownId) || pics[pics.length - 1];
+    const urls = await Promise.all(pics.map(p => thumbUrl(p.id)));
+    const url = cur && await fullUrl(cur.id);
+    if (seq !== renderSeq) return;
+    aiBox.replaceChildren(url ? h('img', { class: 'look-ai', src: url, alt: 'AI picture of this outfit' })
+      : h('div', { class: 'look-ai-empty' }, icon('sparkle', 30), h('p', {}, h('strong', {}, 'See this outfit in a realistic photo')),
+        h('p', { class: 'muted small' }, 'Made from your clothes photos, on a made-up model or on you.')));
+    const input = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: () => { const f = input.files[0]; input.value = ''; if (f) preview(f); } });
+    below.replaceChildren(...[
+      cur && cur.pick !== pickKey(o.pick) ? h('p', { class: 'small warn-text' }, 'You changed the outfit after this picture was made.') : null,
+      h('button', { class: 'btn primary wide', type: 'button', onclick: styleFlow }, icon('sparkle', 18), pics.length ? 'Make another with ChatGPT' : 'Style with ChatGPT'),
+      h('div', { class: 'row wrap gap8' },
+        h('button', { class: 'btn small', type: 'button', onclick: () => input.click() }, icon('image', 16), 'Add the finished picture'),
+        cur ? h('button', { class: 'btn small', type: 'button', onclick: () => removeStyled(cur) }, icon('trash', 16), 'Delete picture') : null),
+      input,
+      pics.length > 1 ? h('div', { class: 'strip' }, pics.map((p, k) => h('button', { class: 'ai-thumb' + (p === cur ? ' on' : ''), type: 'button', 'aria-label': `Picture ${k + 1}`, onclick: () => { shownId = p.id; draw(); } }, h('img', { src: urls[k], alt: '' })))) : null,
+      cur ? h('p', { class: 'muted small' }, 'An AI picture shows the style, not the real fit. For lengths and fit, use “On me”.') : null,
+    ].filter(Boolean));
+  }
+
+  async function styleFlow() {
+    if (!styleItems(o.pick).length) { toast('Pick at least one piece that isn’t innerwear'); return; }
+    styleSheet();
+  }
+
+  function dropPending() { if (pending) URL.revokeObjectURL(pending.url); pending = null; }
+
+  // Show the picture first; it is only kept when the user says so.
+  async function preview(file) {
+    const url = URL.createObjectURL(file);
+    try { const im = new Image(); im.src = url; await im.decode(); } catch { URL.revokeObjectURL(url); toast('This picture could not be opened'); return; }
+    dropPending();
+    pending = { blob: file, url, pick: pickKey(o.pick) };
+    draw();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function savePending() {
+    const p = pending;
+    if (!p) return;
+    pending = null;
+    state.ui.outfitMode = 'ai';                      // the saved outfit opens on its picture
+    if (await addStyled(p.blob, p.pick)) URL.revokeObjectURL(p.url); else { pending = p; draw(); }
+  }
+
+  function styleSheet() {
+    const list = styleItems(o.pick);
+    const hidden = pickedItems(o.pick).length - list.length;
+    const canMe = !!looks.me?.photoId;
+    let who = canMe && state.settings.styleWho === 'me' ? 'me' : 'model';
+    let files = [], seq = 0, urls = [];
+    const pics = h('div', { class: 'send-pics' });
+    const text = h('textarea', { class: 'input', rows: 9, 'aria-label': 'Message' });
+    const send = h('button', { class: 'btn primary', type: 'button', disabled: true, onclick: sendIt }, icon('share', 18), 'Send to ChatGPT');
+    const gaps = missingParts(list), fill = {};
+    gaps.forEach(g => { fill[g] = defaultFill(list, g); });
+    let noPhoto = [];
+    const write = () => { text.value = styleMessage(list, { who, tuck: o.tuck, missing: noPhoto, fill }); };
+    const free = () => { urls.forEach(URL.revokeObjectURL); urls = []; };
+    async function prepare() {
+      const mine = ++seq;
+      send.disabled = true;
+      pics.replaceChildren(h('div', { class: 'spinner' }));
+      const r = await styleFiles(list, who);
+      if (mine !== seq) return;
+      free();
+      files = r.files;
+      urls = files.map(f => URL.createObjectURL(f));
+      pics.replaceChildren(...urls.map((u, k) => h('img', { src: u, alt: files[k].name.includes('me') ? 'Your photo' : 'Your clothes' })));
+      noPhoto = r.missing;
+      if (noPhoto.length) pics.append(h('p', { class: 'muted small' }, 'Sent as a description, without a photo: ' + noPhoto.map(displayName).join(', ')));
+      write();
+      send.disabled = false;
+    }
+    const copy = async () => { try { await navigator.clipboard.writeText(text.value); return true; } catch { return false; } };
+    function savePics() {
+      files.forEach((f, k) => { const a = h('a', { href: urls[k], download: f.name }); document.body.append(a); a.click(); a.remove(); });
+    }
+    async function sendIt() {
+      const copied = copy();                           // some apps drop the text that comes with a picture
+      const data = files.length ? { files, text: text.value } : { text: text.value };
+      if (navigator.canShare && navigator.canShare(data)) {
+        setDraft(structuredClone(o), isNew);             // the phone may close this page while ChatGPT is open
+        try { await navigator.share(data); } catch (e) {
+          if (e.name !== 'AbortError') toast('Sharing didn’t open. Use “Save pictures” and “Copy message” instead.', { duration: 7000 });
+          return;
+        }
+        s.close();
+        toast('When the picture is ready, save it in ChatGPT, then come back and tap “Add the finished picture”.', { duration: 9000 });
+      } else {
+        savePics();
+        toast((await copied) ? 'Pictures saved and message copied. Add both in ChatGPT.' : 'Pictures saved. Copy the message and add both in ChatGPT.', { duration: 9000 });
+      }
+    }
+    const whoChips = chipGroup({ options: [{ value: 'model', label: 'Made-up model' }, ...(canMe ? [{ value: 'me', label: 'My photo' }] : [])], selected: who, allowNone: false,
+      onChange: v => { who = v; state.settings.styleWho = v; saveSettings(); prepare(); } });
+    const s = openSheet({
+      title: 'Style with ChatGPT', tall: true, onClose: () => { seq++; setTimeout(free, 60000); },
+      body: h('div', {},
+        h('p', { class: 'small' }, 'Only the pictures and message below are sent, and only when you tap Send and choose ChatGPT.'),
+        h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Show it on'), whoChips,
+          canMe ? null : h('small', { class: 'hint' }, 'To see it on you, add your photo in Outfits → try-on setup.')),
+        gaps.map(g => h('div', { class: 'field' }, h('span', { class: 'field-label' }, `No ${g === 'shoes' ? 'footwear' : g} picked. Pair it with`),
+          chipGroup({ options: [...FILL[g].map(v => ({ value: v, label: v.replace(/^an? /, '').replace(/^./, c => c.toUpperCase()) })), AI_PICKS], selected: fill[g], allowNone: false, onChange: v => { fill[g] = v; write(); } }))),
+        gaps.length ? h('button', { class: 'link-btn small', type: 'button', onclick: () => { s.close(); slotsBox.scrollIntoView({ behavior: 'smooth' }); } }, 'Or pick from my closet') : null,
+        h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Pictures'), pics,
+          hidden ? h('small', { class: 'hint' }, 'Innerwear is left out.') : null),
+        h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Message (you can edit it)'), text),
+        h('div', { class: 'row wrap gap8' },
+          h('button', { class: 'btn small', type: 'button', onclick: async () => toast((await copy()) ? 'Message copied' : 'Could not copy. Select the text and copy it.') }, 'Copy message'),
+          h('button', { class: 'btn small', type: 'button', onclick: savePics }, 'Save pictures')),
+        h('p', { class: 'muted small' }, 'Send starts a new chat. To stay in one chat, tap “Copy message” and “Save pictures”, then add both in your old chat.')),
+      footer: [h('button', { class: 'btn', type: 'button', onclick: () => s.close() }, 'Cancel'), send],
+    });
+    prepare().catch(() => { pics.replaceChildren(h('p', { class: 'muted' }, 'The pictures could not be made.')); });
+  }
+
+  async function addStyled(file, pick = pickKey(o.pick)) {
+    const before = o.styled || [];
+    try {
+      const { full, thumb } = await processPhoto(file);
+      const id = uid();
+      await savePhoto(id, 'outfit:' + o.id, full, thumb);
+      o.styled = [...(o.styled || []), { id, at: Date.now(), pick }];
+      shownId = id;
+      if (!(await saveFlow({ quiet: !isNew }))) { o.styled = before; await deletePhotos([id]); return false; }
+      if (!isNew) draw();
+      await clearDraft();
+      toast(isNew ? 'Outfit saved with its picture' : 'Picture saved to this outfit');
+      return true;
+    } catch { o.styled = before; toast('This picture could not be saved'); return false; }
+  }
+  async function removeStyled(p) {
+    if (!(await confirmDialog('The outfit and clothes stay.', { title: 'Delete this picture?', ok: 'Delete', danger: true }))) return;
+    o.styled = o.styled.filter(x => x.id !== p.id);
+    shownId = null;
+    await saveFlow({ quiet: true });
+    await deletePhotos([p.id]);
+    draw();
+  }
+
   const emptyHint = () => h('p', { class: 'muted' }, 'Choose pieces below. Start with a dress, or a top and a bottom.');
 
   function scaleSel(f) {
@@ -4020,6 +4356,7 @@ requestAnimationFrame(() => slotsBox.querySelectorAll('.slot-strip').forEach(st 
   async function woreToday() {
     const items = pickedItems(o.pick);
     if (!items.length) { toast('Pick at least one piece'); return; }
+    if (pending) { toast('Save or discard the picture first'); return; }
     const today = todayISO();
     if (o.lastWorn === today && !(await confirmDialog('This outfit is already marked as worn today. Add another wear?', { title: 'Worn again today?', ok: 'Add wear' }))) return;
     const before = items.map(i => structuredClone(i));
@@ -4044,7 +4381,10 @@ requestAnimationFrame(() => slotsBox.querySelectorAll('.slot-strip').forEach(st 
     const items = pickedItems(o.pick);
     if (!items.length) return;
     if (mode === 'me' && last && base) composite(ctx, base, last.layers, o.adjust, last.lines.H, null);   // no selection outline in the picture
-    const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.9));
+    const pics = o.styled || [];
+    const pic = mode === 'ai' ? pics.find(p => p.id === shownId) || pics[pics.length - 1] : null;
+    if (mode === 'ai' && !pic) { toast('No AI picture yet'); return; }
+    const blob = pic ? await photoBlob(pic.id) : await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.9));
     if (adjusting) draw();
     const file = new File([blob], (outfitName(o).replace(/[^\w ]+/g, '').trim() || 'outfit') + '.jpg', { type: 'image/jpeg' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -4833,6 +5173,7 @@ const { renderOutfit } = __m['js/views/outfit.js'];
 const { renderMe } = __m['js/views/me.js'];
 const { renderFit } = __m['js/views/fit.js'];
 const { loadLooks } = __m['js/looks.js'];
+const { getDraft } = __m['js/style.js'];
 
 const view = document.getElementById('view');
 const tabbar = document.getElementById('tabbar');
@@ -4868,7 +5209,10 @@ function route() {
   else if (hash === '#/insights') renderInsights(screen);
   else if (hash === '#/more') renderSettings(screen);
   else if (hash === '#/outfits') renderOutfits(screen);
-  else if ((m = hash.match(/^#\/outfit\/([^?]+)(?:\?(.*))?$/))) renderOutfit(screen, decodeURIComponent(m[1]), new URLSearchParams(m[2] || ''));
+  else if ((m = hash.match(/^#\/outfit\/([^?]+)(?:\?(.*))?$/))) {
+    const id = decodeURIComponent(m[1]), params = new URLSearchParams(m[2] || '');
+    if (params.get('draft')) getDraft().then(d => renderOutfit(screen, id, params, d?.o)); else renderOutfit(screen, id, params);
+  }
   else if (hash === '#/me') renderMe(screen);
   else if ((m = hash.match(/^#\/fit\/(.+)$/))) renderFit(screen, decodeURIComponent(m[1]));
   else renderCloset(screen);
