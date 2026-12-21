@@ -1,4 +1,4 @@
-// Wardrobe app, built 20261221-135743 from wardrobe/app (edit those files, then run: ruby build.rb)
+// Wardrobe app, built 20261221-214014 from wardrobe/app (edit those files, then run: ruby build.rb)
 const __m = {};
 // ---- js/taxonomy.js ----
 __m['js/taxonomy.js'] = (() => {
@@ -258,7 +258,7 @@ const DEFAULT_SETTINGS = {
 const state = {
   items: [],
   settings: structuredClone(DEFAULT_SETTINGS),
-  ui: { view: 'all', q: '', sort: 'recent', filters: {}, selecting: false, selected: new Set() },
+  ui: { view: 'all', q: '', sort: 'recent', filters: {}, selecting: false, selected: new Set(), privateOpen: false },
 };
 
 async function load() {
@@ -365,6 +365,11 @@ function sourceLabel(item) {
 }
 
 const isActive = i => i.status !== 'retired';
+// Private items (innerwear, or anything marked private) appear only in More → Private.
+// `private` is left out of new items on purpose: undefined means "not chosen yet", so an import may set it.
+const isPrivate = i => i.private === true;
+const visible = i => state.ui.privateOpen || !isPrivate(i);           // everywhere else in the app
+const shown = i => (state.ui.privateOpen ? isPrivate(i) : !isPrivate(i)); // the closet list
 const isReady = i => isActive(i) && (i.wash.state === 'clean' || i.wash.state === 'worn') && !i.flags.tailor && !i.flags.lent;
 
 // Sets: one optional "whole set" entry (as sold, with the shop photos) next to its pieces, which are items of their own.
@@ -610,7 +615,7 @@ function matchesFilters(i, filters, skipKey) {
 
 function viewItems(viewKey = state.ui.view) {
   const v = VIEWS.find(x => x.key === viewKey) || VIEWS[0];
-  return state.items.filter(v.test);
+  return state.items.filter(i => shown(i) && v.test(i));
 }
 
 function results() {
@@ -685,7 +690,7 @@ function typesFor(groupKey) {
   return [...(g?.types || []), ...custom.filter(t => !(g?.types || []).includes(t))];
 }
 
-return { load, saveSettings, uid, todayISO, daysSince, newItem, normalize, washEveryOf, displayName, sourceLabel, addWear, removeWear, setWash, retire, restore, markChanged, saveItem, saveItems, syncWholeSets, deleteItem, byId, savePhoto, deletePhotos, cachedThumbUrl, thumbUrl, fullUrl, photoBlob, resetPhotoCache, isForgotten, matchesQuery, matchesFilters, viewItems, results, costPerWear, sortItems, facetCounts, activeFilterCount, distinct, typesFor, DEFAULT_SETTINGS, state, isActive, isReady, piecesOf, wholeOf, VIEWS, FACETS, FACET, SORTS };
+return { load, saveSettings, uid, todayISO, daysSince, newItem, normalize, washEveryOf, displayName, sourceLabel, addWear, removeWear, setWash, retire, restore, markChanged, saveItem, saveItems, syncWholeSets, deleteItem, byId, savePhoto, deletePhotos, cachedThumbUrl, thumbUrl, fullUrl, photoBlob, resetPhotoCache, isForgotten, matchesQuery, matchesFilters, viewItems, results, costPerWear, sortItems, facetCounts, activeFilterCount, distinct, typesFor, DEFAULT_SETTINGS, state, isActive, isPrivate, visible, shown, isReady, piecesOf, wholeOf, VIEWS, FACETS, FACET, SORTS };
 })();
 
 // ---- js/ui.js ----
@@ -736,6 +741,7 @@ const P = {
   image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   external: '<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>',
   heart: '<path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.3a4.3 4.3 0 0 1 7.5 2.5C19.5 15.4 12 20 12 20z"/>',
   hanger: '<path d="M10 5.5a2 2 0 1 1 2 2v2"/><path d="M12 9.5 3.6 15.6a1.4 1.4 0 0 0 .8 2.5h15.2a1.4 1.4 0 0 0 .8-2.5L12 9.5z"/>',
   washer: '<rect x="4" y="3" width="16" height="18" rx="2.5"/><circle cx="12" cy="13" r="4.5"/><path d="M7.5 6.5h2"/>',
@@ -1307,7 +1313,7 @@ return { act, wearOn, unwear, washTo, retireFlow, restoreItems, moveFlow, setFla
 __m['js/looks.js'] = (() => {
 // Outfits and "me" (the body clothes are tried on). Stored on the phone next to the items.
 const db = __m['js/db.js'];
-const { state, uid, todayISO, byId, displayName, isActive, isReady, markChanged, piecesOf, deletePhotos } = __m['js/store.js'];
+const { state, uid, todayISO, byId, displayName, isActive, isReady, markChanged, piecesOf, deletePhotos, visible } = __m['js/store.js'];
 
 const looks = { outfits: [], me: null };
 
@@ -1378,7 +1384,7 @@ function slotOf(i) {
 function candidates(slot) {
   const own = i => slotOf(i) === slot;
   return state.items
-    .filter(i => isActive(i) && !i.wholeSet && (own(i) || (slot === 'outer' && slotOf(i) === 'top')))
+    .filter(i => isActive(i) && visible(i) && !i.wholeSet && (own(i) || (slot === 'outer' && slotOf(i) === 'top')))
     .sort((a, b) => own(b) - own(a) || isReady(b) - isReady(a) || (b.createdAt || 0) - (a.createdAt || 0));
 }
 
@@ -1968,7 +1974,7 @@ const db = __m['js/db.js'];
 // Innerwear is never part of it.
 const styleItems = pick => {
   const order = SLOTS.map(s => s.key);
-  return pickedItems(pick).filter(i => i.group !== 'lingerie')
+  return pickedItems(pick).filter(i => i.group !== 'lingerie' && i.private !== true)
     .map(i => ({ item: i, slot: pick.outer === i.id ? 'outer' : slotOf(i) }))
     .sort((a, b) => order.indexOf(a.slot) - order.indexOf(b.slot));
 };
@@ -2167,6 +2173,7 @@ function mergeItem(cur, inc, { force = false } = {}) {
   for (const [k, v] of Object.entries(inc)) {
     if (USAGE.has(k) || isEmpty(v)) continue;
     if (!force && PHONE_FIRST.has(k) && !isEmpty(cur[k])) continue;
+    if (k === 'private' && typeof cur.private === 'boolean') continue;   // the phone's own choice wins
     if (k === 'source' || k === 'attrs' || k === 'measurements') {
       out[k] = { ...(cur[k] || {}), ...Object.fromEntries(Object.entries(v).filter(([, x]) => !isEmpty(x))) };
     } else out[k] = v;
@@ -2410,7 +2417,7 @@ return { pointEditor };
 // ---- js/views/closet.js ----
 __m['js/views/closet.js'] = (() => {
 // Closet: search, quick views, Myntra-style filters, sort, grid, and bulk actions.
-const { state, results, VIEWS, viewItems, FACETS, facetCounts, activeFilterCount, SORTS, displayName, byId, saveSettings, piecesOf } = __m['js/store.js'];
+const { state, results, VIEWS, viewItems, FACETS, facetCounts, activeFilterCount, SORTS, displayName, byId, saveSettings, piecesOf, shown, isPrivate } = __m['js/store.js'];
 const { GROUPS } = __m['js/taxonomy.js'];
 const { h, mount, icon, navigate, openSheet, thumbEl, swatch, plural, choose, fmtDate, refresh } = __m['js/ui.js'];
 const { wearOn, washTo, retireFlow, moveFlow, restoreItems, act } = __m['js/actions.js'];
@@ -2424,11 +2431,12 @@ let bannerSnoozed = false;
 
 function renderCloset(root) {
   const ui = state.ui;
-  const total = state.items.filter(i => i.status !== 'retired').length;
+  const priv = ui.privateOpen;
+  const total = state.items.filter(i => i.status !== 'retired' && shown(i)).length;
 
   const search = h('input', {
     class: 'search-input', type: 'search', value: ui.q, enterkeyhint: 'search', autocomplete: 'off',
-    placeholder: 'Search: blue kurti, office, shelf 2…', 'aria-label': 'Search your wardrobe',
+    placeholder: ui.privateOpen ? 'Search private items' : 'Search: blue kurti, office, shelf 2…', 'aria-label': 'Search your wardrobe',
   });
   let timer;
   search.addEventListener('input', () => {
@@ -2451,18 +2459,20 @@ function renderCloset(root) {
   mount(root, 
     h('header', { class: 'page-head' },
       h('div', { class: 'title-row' },
-        h('h1', {}, 'My wardrobe'),
+        priv ? h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Hide private items', onclick: () => navigate('#/more') }, icon('back', 22)) : null,
+        h('h1', {}, priv ? 'Private' : 'My wardrobe'),
         h('span', { class: 'muted' }, total ? plural(total, 'item') : ''),
         h('span', { class: 'spacer' }),
         total ? selectBtn : null),
       total ? h('div', { class: 'search-row' }, h('label', { class: 'search' }, icon('search', 18), search)) : null,
       total ? h('div', { class: 'tools-row' }, filterBtn, sortBtn) : null),
-    banners(),
+    priv ? h('div', { class: 'banner private-note' }, icon('lock', 18), h('div', { class: 'banner-text' }, h('strong', {}, 'Only shown here'),
+      h('span', {}, 'Innerwear and anything you mark private. They stay out of the closet, search, Care and outfits. Leave this screen to hide them again.'))) : banners(),
     total ? viewsRow : null,
     total ? groupsRow : null,
     pills,
     total ? summary : null,
-    total ? grid : emptyCloset(),
+    total ? grid : priv ? h('div', { class: 'empty' }, h('div', { class: 'empty-art' }, '🔒'), h('h2', {}, 'Nothing private yet'), h('p', {}, 'Innerwear is private by default. To hide anything else, open it and tap ⋯ → Make private.')) : emptyCloset(),
     selectBar,
   );
 
@@ -2633,6 +2643,8 @@ function renderCloset(root) {
         { label: 'Mark worn, can re-wear', value: 'worn', icon: 'hanger' },
         { label: 'Move to location…', value: 'move', icon: 'pin' },
         { label: 'Add to favourites', value: 'fav', icon: 'heart' },
+        ui.privateOpen ? { label: 'Show in the closet again', value: 'public', icon: 'lock', hint: 'Not private any more' }
+          : { label: 'Make private', value: 'private', icon: 'lock', hint: 'Only shown in More → Private' },
         { label: 'Retire…', value: 'retire', icon: 'archive', hint: 'Torn, donated, not wearing again…' },
       ] : []),
       { label: 'Clear selection', value: 'none', icon: 'x' },
@@ -2645,6 +2657,8 @@ function renderCloset(root) {
     if (v === 'worn') { finish(); washTo(items, 'worn'); }
     if (v === 'move' && await moveFlow(items)) { finish(); refresh(); }
     if (v === 'fav') { finish(); act(items, 'Added to favourites', i => { i.favorite = true; }); }
+    if (v === 'private') { finish(); act(items, `${plural(items.length, 'item')} moved to Private (More → Private)`, i => { i.private = true; }); }
+    if (v === 'public') { finish(); act(items, `${plural(items.length, 'item')} back in the closet`, i => { i.private = false; }); }
     if (v === 'retire' && await retireFlow(items)) { finish(); refresh(); }
   }
 
@@ -2743,7 +2757,7 @@ return { renderCloset };
 // ---- js/views/item.js ----
 __m['js/views/item.js'] = (() => {
 // Item detail: photos, wear & wash, flags, location, details, purchase, find-online, history.
-const { state, byId, displayName, sourceLabel, washEveryOf, costPerWear, saveItem, deleteItem, newItem, fullUrl, photoBlob, todayISO, savePhoto, uid, distinct, wholeOf } = __m['js/store.js'];
+const { state, byId, displayName, sourceLabel, washEveryOf, costPerWear, saveItem, deleteItem, newItem, fullUrl, photoBlob, todayISO, savePhoto, uid, distinct, wholeOf, visible } = __m['js/store.js'];
 const { GROUP, ATTRS, MEASURES, WASH_STATES, siteFromUrl } = __m['js/taxonomy.js'];
 const { h, mount, icon, navigate, goBack, openSheet, confirmDialog, choose, askText, toast, swatch, fmtDate, relDays, money, fromCm, plural, refresh, thumbEl } = __m['js/ui.js'];
 const { wearOn, unwear, washTo, retireFlow, restoreItems, moveFlow, act } = __m['js/actions.js'];
@@ -2902,7 +2916,7 @@ function tryCard(i) {
 // Sets / co-ords: the whole set and its pieces. Each piece is still its own item to mix freely.
 function setCard(i) {
   if (!i.set) return null;
-  const pieces = setPieces(i.set), whole = wholeOf(i.set);
+  const pieces = setPieces(i.set).filter(visible), whole = [wholeOf(i.set)].filter(x => x && visible(x))[0];
   const tile = (x, label) => h('button', { class: 'mini-card', type: 'button', onclick: () => navigate('#/item/' + x.id) },
     h('div', { class: 'mini-collage' }, thumbEl(x, 'collage-img')),
     h('span', { class: 'mini-name' }, label || displayName(x)));
@@ -3094,12 +3108,22 @@ async function moreMenu(i) {
   const v = await choose(displayName(i), [
     { label: 'Edit details & photos', value: 'edit', icon: 'edit' },
     { label: 'Duplicate', value: 'dup', icon: 'plus', hint: 'For a similar item, e.g. the same kurti in another colour' },
+    i.private === true
+      ? { label: 'Show in the closet again', value: 'public', icon: 'lock', hint: 'It is private now: only in More → Private' }
+      : { label: 'Make private', value: 'private', icon: 'lock', hint: 'Hide it from the closet, search, Care and outfits' },
     i.status === 'retired'
       ? { label: 'Restore to closet', value: 'restore', icon: 'restore' }
       : { label: 'Retire…', value: 'retire', icon: 'archive', hint: 'Torn, donated, not wearing again…' },
     { label: 'Delete permanently', value: 'delete', icon: 'trash', danger: true },
   ]);
   if (v === 'edit') navigate('#/edit/' + i.id);
+  if (v === 'private' || v === 'public') {
+    const was = i.private;
+    i.private = v === 'private';
+    await saveItem(i);
+    toast(i.private ? 'Private now: find it in More → Private' : 'Back in the closet', { action: 'Undo', onAction: async () => { i.private = was; await saveItem(i); refresh(); } });
+    refresh();
+  }
   if (v === 'retire') retireFlow([i]);
   if (v === 'restore') restoreItems([i]);
   if (v === 'dup') {
@@ -3158,6 +3182,8 @@ function renderEdit(root, id) {
   const draft = existing ? structuredClone(existing) : newItem(preset ? structuredClone(preset) : {});
   let dirty = false;
   let processing = 0;
+  let privacyTouched = false;
+  if (!existing && (state.ui.privateOpen || draft.group === 'lingerie')) draft.private = true;   // added from More → Private, or innerwear
   const pending = new Map();   // new photos: id -> { full, thumb, url }
   const removed = new Set();   // saved photos the user removed
 
@@ -3242,6 +3268,7 @@ function renderEdit(root, id) {
     for (const k of Object.keys(draft.attrs)) if (!g.attrs.includes(k)) delete draft.attrs[k];
     for (const k of Object.keys(draft.measurements)) if (!g.measures.includes(k)) delete draft.measurements[k];
     touch();
+    if (!existing && !privacyTouched && v === 'lingerie') { draft.private = true; privSwitch.classList.add('on'); privSwitch.setAttribute('aria-checked', 'true'); }
     paintTypes(); paintAttrs(); paintMeasures(); paintSizes(); paintWashHint();
   }
   function paintTypes() {
@@ -3389,6 +3416,8 @@ function renderEdit(root, id) {
     return h('div', { class: 'toggle-row' }, h('div', { class: 'grow' }, h('strong', {}, label), hint ? h('small', { class: 'hint' }, hint) : null, extra), sw);
   };
 
+  const privRow = toggle('Private', 'Only shown in More → Private: not in the closet, search, Care or outfits. Innerwear is private by default.', () => draft.private === true, v => { draft.private = v; privacyTouched = true; });
+  const privSwitch = privRow.querySelector('.switch');
   const notes = bind(h('textarea', { class: 'input', rows: 3, placeholder: 'Anything else: fabric from where, matching dupatta, goes well with…' }), v => { draft.notes = v; });
   notes.value = draft.notes;
 
@@ -3440,6 +3469,7 @@ function renderEdit(root, id) {
         'For a co-ord, suit or lehenga set: give every piece the same set name. Each piece stays its own item, so you can also wear it with other clothes.'),
       toggle('This entry is the whole set', 'Turn on for one entry that shows the set as sold (shop photos, price). Its pieces stay separate items with the same set name. Marking it worn or washed does the same to its pieces.', () => !!draft.wholeSet, v => { draft.wholeSet = v; }),
       field('Sheet ID', codeInput, 'Optional: the row ID from your wardrobe sheet, e.g. W016.')),
+    section('Privacy', privRow),
     section('Notes', notes),
     h('div', { class: 'form-foot' }, isNew ? null : h('button', { class: 'btn', type: 'button', onclick: () => goBack('#/item/' + draft.id) }, 'Cancel'), nextBtn, saveBtn),
   );
@@ -3514,12 +3544,12 @@ return { renderEdit };
 // ---- js/views/care.js ----
 __m['js/views/care.js'] = (() => {
 // Care: laundry, tailor, repairs and lent-out items in one place.
-const { state, displayName, washEveryOf, isActive, distinct, todayISO } = __m['js/store.js'];
+const { state, displayName, washEveryOf, isActive, visible, distinct, todayISO } = __m['js/store.js'];
 const { h, mount, icon, navigate, thumbEl, relDays, plural, askText } = __m['js/ui.js'];
 const { washTo, act } = __m['js/actions.js'];
 
 function renderCare(root) {
-  const items = state.items.filter(isActive);
+  const items = state.items.filter(i => isActive(i) && visible(i));
   const washable = items.filter(i => !i.wholeSet); // a whole set is washed as its pieces, which are listed
   const needs = washable.filter(i => i.wash.state === 'needs_wash');
   const laundry = washable.filter(i => i.wash.state === 'laundry');
@@ -3603,13 +3633,13 @@ return { renderCare };
 // ---- js/views/insights.js ----
 __m['js/views/insights.js'] = (() => {
 // Insights: what you own, what you forget, what you wear most, cost per wear.
-const { state, isActive, isReady, isForgotten, displayName, costPerWear, sortItems } = __m['js/store.js'];
+const { state, isActive, visible, isReady, isForgotten, displayName, costPerWear, sortItems } = __m['js/store.js'];
 const { GROUPS } = __m['js/taxonomy.js'];
 const { h, mount, icon, goBack, navigate, thumbEl, money, plural, relDays, swatch } = __m['js/ui.js'];
 
 function renderInsights(root) {
-  const active = state.items.filter(isActive);
-  const retired = state.items.filter(i => !isActive(i));
+  const active = state.items.filter(i => isActive(i) && visible(i));
+  const retired = state.items.filter(i => !isActive(i) && visible(i));
   mount(root, h('header', { class: 'bar' }, h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Back', onclick: () => goBack('#/more') }, icon('back', 22)), h('div', { class: 'bar-title' }, 'Insights')));
   if (!active.length) {
     mount(root, h('div', { class: 'empty' }, h('div', { class: 'empty-art' }, '📊'), h('h2', {}, 'Nothing to show yet'),
@@ -3705,7 +3735,7 @@ const { h, mount, icon, navigate, choose, confirmDialog, askText, toast, chipGro
 const { exportBackup, importBackup } = __m['js/backup.js'];
 const { looks } = __m['js/looks.js'];
 
-const APP_VERSION = '1.4 · AI look';
+const APP_VERSION = '1.5 · Private items';
 
 function renderSettings(root) {
   const s = state.settings;
@@ -3751,7 +3781,8 @@ h('section', { class: 'card-box' },
   h('div', { class: 'simple-list' },
     h('button', { class: 'simple-row', type: 'button', onclick: () => navigate('#/insights') }, icon('chart', 18), h('span', { class: 'grow' }, 'Insights'), h('span', { class: 'muted small' }, 'Most and least worn, cost per wear')),
     h('button', { class: 'simple-row', type: 'button', onclick: () => navigate('#/me') }, icon('person', 18), h('span', { class: 'grow' }, 'You, for try-on'), h('span', { class: 'muted small' }, 'Photo or dummy, measurements')),
-    h('button', { class: 'simple-row', type: 'button', onclick: () => navigate('#/outfits') }, icon('outfit', 18), h('span', { class: 'grow' }, 'Outfits'), h('span', { class: 'muted small' }, plural(looks.outfits.length, 'outfit'))))),
+    h('button', { class: 'simple-row', type: 'button', onclick: () => navigate('#/outfits') }, icon('outfit', 18), h('span', { class: 'grow' }, 'Outfits'), h('span', { class: 'muted small' }, plural(looks.outfits.length, 'outfit'))),
+    h('button', { class: 'simple-row', type: 'button', onclick: () => navigate('#/private') }, icon('lock', 18), h('span', { class: 'grow' }, 'Private'), h('span', { class: 'muted small' }, 'Innerwear and anything you hide')))),
 
     h('section', { class: 'card-box' },
       h('h3', {}, icon('download', 18), ' Backup'),
@@ -3864,7 +3895,7 @@ return { renderSettings };
 // ---- js/views/outfits.js ----
 __m['js/views/outfits.js'] = (() => {
 // Saved outfits, plus the way in to "you, for try-on".
-const { state, isReady, thumbUrl } = __m['js/store.js'];
+const { state, isReady, thumbUrl, visible } = __m['js/store.js'];
 const { looks, outfitName, pickedItems, meReady } = __m['js/looks.js'];
 const { pickKey, getDraft, clearDraft } = __m['js/style.js'];
 const { h, mount, icon, navigate, thumbEl, plural, relDays, chipGroup } = __m['js/ui.js'];
@@ -3897,7 +3928,7 @@ function renderOutfits(root) {
   }
 
   function card(o) {
-    const items = pickedItems(o.pick);
+    const items = pickedItems(o.pick).filter(visible);
     const ready = items.length && items.every(isReady);
     const gone = Object.values(o.pick).flat().filter(Boolean).length - items.length;
     return h('button', { class: 'outfit-card', type: 'button', onclick: () => navigate('#/outfit/' + o.id) },
@@ -3945,7 +3976,7 @@ return { renderOutfits };
 // ---- js/views/outfit.js ----
 __m['js/views/outfit.js'] = (() => {
 // Outfit builder: pick a piece for each slot (layer, top, dress, bottom, shoes, bag…) and see it on you.
-const { state, byId, displayName, isReady, todayISO, thumbUrl, fullUrl, photoBlob, savePhoto, deletePhotos, saveSettings, uid, saveItems, addWear } = __m['js/store.js'];
+const { state, visible, byId, displayName, isReady, todayISO, thumbUrl, fullUrl, photoBlob, savePhoto, deletePhotos, saveSettings, uid, saveItems, addWear } = __m['js/store.js'];
 const { OCCASIONS, WASH_LABEL } = __m['js/taxonomy.js'];
 const { looks, SLOTS, slotOf, candidates, emptyPick, newOutfit, setSlot, pickFor, pickedItems, slotItemIds, outfitName, autoName, saveOutfit, deleteOutfit, addOutfitWear, shufflePick, meReady, setPieces, pickForItems } = __m['js/looks.js'];
 const { styleItems, styleFiles, styleMessage, pickKey, missingParts, defaultFill, FILL, AI_PICKS, setDraft, clearDraft } = __m['js/style.js'];
@@ -4286,7 +4317,7 @@ function renderOutfit(root, id, params, draft) {
       const collapsed = (s.key === 'inner' || s.key === 'extras') && !chosen.length && !openSlots.has(s.key);
       const head = h('div', { class: 'slot-head' },
         h('span', { class: 'slot-label' }, s.label),
-        h('span', { class: 'muted small slot-chosen' }, chosen.map(byId).filter(Boolean).map(displayName).join(', ') || (s.key === 'one' && (o.pick.top || o.pick.bottom) ? 'Using top + bottom' : 'None')),
+        h('span', { class: 'muted small slot-chosen' }, chosen.map(byId).filter(Boolean).map(x => (visible(x) ? displayName(x) : 'Private item')).join(', ') || (s.key === 'one' && (o.pick.top || o.pick.bottom) ? 'Using top + bottom' : 'None')),
         collapsed ? h('button', { class: 'link-btn small', type: 'button', onclick: () => { openSlots.add(s.key); paintSlots(); } }, `Show ${list.length}`) : null);
       if (collapsed) return h('section', { class: 'slot' }, head);
       const strip = h('div', { class: 'slot-strip', 'data-slot': s.key, role: 'listbox', 'aria-label': s.label, 'aria-multiselectable': s.multi ? 'true' : null });
@@ -5160,7 +5191,7 @@ return { renderFit };
 // ---- js/main.js ----
 __m['js/main.js'] = (() => {
 // App shell: loads data, routes between screens, draws the tab bar.
-const { load } = __m['js/store.js'];
+const { load, state } = __m['js/store.js'];
 const { h, icon, navigate, canLeave } = __m['js/ui.js'];
 const { renderCloset } = __m['js/views/closet.js'];
 const { renderItem } = __m['js/views/item.js'];
@@ -5201,7 +5232,17 @@ function route() {
   const isForm = hash === '#/add' || hash.startsWith('#/edit/') || hash.startsWith('#/outfit/') || hash.startsWith('#/fit/');
   document.body.classList.toggle('no-tabs', isForm);
   document.body.classList.remove('selecting');
-  if (hash === '#/') renderCloset(screen);
+  // More → Private shows private items; going to any tab hides them again (and brings back the closet's own search)
+  const ui = state.ui;
+  if (hash === '#/private' && !ui.privateOpen) {
+    ui.closetMemo = { q: ui.q, filters: ui.filters, view: ui.view };
+    Object.assign(ui, { privateOpen: true, q: '', filters: {}, view: 'all', selecting: false });
+    ui.selected.clear();
+  } else if (ui.privateOpen && ['#/', '#/outfits', '#/care', '#/more', '#/insights'].includes(hash)) {
+    Object.assign(ui, { privateOpen: false, selecting: false }, ui.closetMemo || { q: '', filters: {}, view: 'all' });
+    ui.selected.clear();
+  }
+  if (hash === '#/' || hash === '#/private') renderCloset(screen);
   else if ((m = hash.match(/^#\/item\/(.+)$/))) renderItem(screen, decodeURIComponent(m[1]));
   else if (hash === '#/add') renderEdit(screen, null);
   else if ((m = hash.match(/^#\/edit\/(.+)$/))) renderEdit(screen, decodeURIComponent(m[1]));
@@ -5221,7 +5262,7 @@ function route() {
 }
 
 function paintTabs(hash) {
-  const active = hash.startsWith('#/item/') ? '#/' : hash === '#/me' ? '#/outfits' : hash === '#/insights' ? '#/more' : hash;
+  const active = hash.startsWith('#/item/') ? '#/' : hash === '#/me' ? '#/outfits' : (hash === '#/insights' || hash === '#/private') ? '#/more' : hash;
   tabbar.replaceChildren(...TABS.map(t => {
     const on = t.hash === active;
     return h('button', {
