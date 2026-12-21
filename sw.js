@@ -1,6 +1,6 @@
 // Offline support: always try the network first (so updates show up), fall back to the cached copy.
 // Your wardrobe data is in IndexedDB, not here. This only caches the app's own files.
-const CACHE = 'wardrobe-20261221-214014';
+const CACHE = 'wardrobe-20261221-222859';
 // The optional detection model (downloaded once, only if you allow it) is kept here so it works offline.
 const MODELS = 'wardrobe-models';
 const isModel = url => url.startsWith('https://cdn.jsdelivr.net/npm/@mediapipe/') || url.startsWith('https://storage.googleapis.com/mediapipe-models/');
