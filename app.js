@@ -1,4 +1,4 @@
-// Wardrobe app, built 20261221-045413 from wardrobe/app (edit those files, then run: ruby build.rb)
+// Wardrobe app, built 20261221-160435 from wardrobe/app (edit those files, then run: ruby build.rb)
 const __m = {};
 // ---- js/taxonomy.js ----
 __m['js/taxonomy.js'] = (() => {
@@ -319,6 +319,8 @@ function newItem(preset = {}) {
     status: 'active',
     retired: null,
     fit: null,             // try-on cut-out: { cutoutId, srcId, kind, body | anchors }
+    set: '',               // name shared by the pieces of a set / co-ord (each piece is its own item)
+    code: '',              // your own label, e.g. the row ID in the wardrobe sheet (W016)
     notes: '',
     ...preset,
   };
@@ -554,6 +556,7 @@ const FACETS = [
   attrFacet('dressLength'), attrFacet('silhouette'), attrFacet('ethnicLength'), attrFacet('ethnicStyle'),
   attrFacet('work'), attrFacet('stitching'), attrFacet('outerClosure'), attrFacet('padding'), attrFacet('wiring'),
   attrFacet('heelType'), attrFacet('heelHeight'), attrFacet('material'), attrFacet('care'),
+  { key: 'set', label: 'Set / co-ord', get: i => i.set ? [i.set] : [] },
   { key: 'brand', label: 'Brand', get: i => i.brand ? [i.brand.trim()] : [] },
   { key: 'size', label: 'Size', get: i => i.size ? [i.size.trim()] : [] },
   { key: 'location', label: 'Location', get: i => i.location ? [i.location.trim()] : [] },
@@ -564,7 +567,7 @@ const FACET = Object.fromEntries(FACETS.map(f => [f.key, f]));
 
 function haystack(i) {
   return [
-    displayName(i), i.type, GROUP[i.group]?.label, i.brand, i.size, i.location, sourceLabel(i), i.source?.place, i.source?.from,
+    displayName(i), i.code, i.set, i.type, GROUP[i.group]?.label, i.brand, i.size, i.location, sourceLabel(i), i.source?.place, i.source?.from,
     ...(i.colors || []), ...(i.occasions || []), ...(i.seasons || []), ...Object.values(i.attrs || {}), i.notes,
     i.flags.alterNote, i.flags.repairNote, i.flags.lentTo, i.flags.tailorName, WASH_LABEL[i.wash.state],
   ].filter(Boolean).join(' ').toLowerCase();
@@ -1311,7 +1314,7 @@ const SLOT = Object.fromEntries(SLOTS.map(s => [s.key, s]));
 
 const BAGS = new Set(['Handbag', 'Shoulder bag', 'Tote bag', 'Sling bag', 'Clutch', 'Backpack']);
 const ETH_TOP = new Set(['Kurti', 'Kurta', 'Blouse']);
-const ETH_BOTTOM = new Set(['Salwar', 'Churidar', 'Patiala', 'Sharara', 'Gharara', 'Ethnic skirt', 'Dhoti']);
+const ETH_BOTTOM = new Set(['Lehenga', 'Salwar', 'Churidar', 'Patiala', 'Sharara', 'Gharara', 'Ethnic skirt', 'Dhoti']);
 const ETH_OUTER = new Set(['Ethnic jacket', 'Nehru jacket']);
 
 function slotOf(i) {
@@ -1374,6 +1377,18 @@ function pickFor(item) {
   setSlot(p, slotOf(item), item.id);
   return p;
 }
+// Sets / co-ords: pieces are separate items that share item.set, so each can also be mixed with other clothes.
+const setPieces = name => (name ? state.items.filter(i => i.set === name && i.status !== 'retired') : []);
+function pickForItems(items) {
+  const p = emptyPick();
+  // dresses first, then top/bottom, so a set's own pieces win over each other in a sensible order
+  const order = { one: 0, bottom: 1, top: 2, outer: 3, inner: 4, shoes: 5, bag: 6, extras: 7 };
+  [...items].sort((a, b) => (order[slotOf(a)] ?? 9) - (order[slotOf(b)] ?? 9)).forEach(i => {
+    const s = slotOf(i);
+    if (s === 'extras' || !p[s]) setSlot(p, s, i.id);
+  });
+  return p;
+}
 function pickedIds(pick) {
   return [pick.outer, pick.top, pick.one, pick.bottom, pick.inner, pick.shoes, pick.bag, ...(pick.extras || [])].filter(Boolean);
 }
@@ -1427,7 +1442,7 @@ function shufflePick(pick, keep = new Set()) {
   return p;
 }
 
-return { loadLooks, saveOutfits, saveMe, defaultMe, slotOf, candidates, emptyPick, newOutfit, setSlot, pickFor, pickedIds, slotItemIds, autoName, saveOutfit, deleteOutfit, addOutfitWear, shufflePick, looks, meReady, SLOTS, SLOT, pickedItems, outfitName, outfitsWith };
+return { loadLooks, saveOutfits, saveMe, defaultMe, slotOf, candidates, emptyPick, newOutfit, setSlot, pickFor, pickForItems, pickedIds, slotItemIds, autoName, saveOutfit, deleteOutfit, addOutfitWear, shufflePick, looks, meReady, SLOTS, SLOT, setPieces, pickedItems, outfitName, outfitsWith };
 })();
 
 // ---- js/backup.js ----
@@ -1483,7 +1498,30 @@ async function exportBackup() {
   return { saved: true, size: blob.size, items: state.items.length, photos: photos.length };
 }
 
-// mode: 'replace' wipes this phone first; 'merge' adds and overwrites items with the same id.
+// How each piece is used on this phone. A merge never overwrites these.
+const USAGE = new Set(['id', 'createdAt', 'wears', 'wearLog', 'lastWorn', 'washEvery', 'wash', 'flags', 'favorite', 'status', 'retired', 'photoIds', 'fit']);
+// Kept from the phone when it has them, filled in from the file when it doesn't.
+const PHONE_FIRST = new Set(['location', 'notes']);
+const isEmpty = v => v == null || v === '' || (Array.isArray(v) && !v.length) || (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length);
+
+// An item already on this phone + the same item from a file: new details and photos, same history.
+function mergeItem(cur, inc, { force = false } = {}) {
+  const out = { ...cur };
+  for (const [k, v] of Object.entries(inc)) {
+    if (USAGE.has(k) || isEmpty(v)) continue;
+    if (!force && PHONE_FIRST.has(k) && !isEmpty(cur[k])) continue;
+    if (k === 'source' || k === 'attrs' || k === 'measurements') {
+      out[k] = { ...(cur[k] || {}), ...Object.fromEntries(Object.entries(v).filter(([, x]) => !isEmpty(x))) };
+    } else out[k] = v;
+  }
+  out.photoIds = [...new Set([...(cur.photoIds || []), ...(inc.photoIds || [])])];
+  // a cut-out made on the phone wins; one that came from an earlier import is refreshed by a newer one
+  if (inc.fit && (!cur.fit || cur.fit.cutoutId === inc.fit.cutoutId)) out.fit = inc.fit;
+  out.updatedAt = Date.now();
+  return out;
+}
+
+// mode: 'replace' wipes this phone first; 'merge' adds new items and updates the ones already here (see mergeItem).
 async function importBackup(file, mode, onProgress = () => {}) {
   const zip = await readZip(file);
   const raw = await zip.read('wardrobe.json');
@@ -1497,7 +1535,25 @@ async function importBackup(file, mode, onProgress = () => {}) {
     await db.clear('thumbs');
     resetPhotoCache();
   }
-  const metas = m.photos || [];
+  const here = new Map(mode === 'replace' ? [] : state.items.map(i => [i.id, i]));
+
+  // items first, so only photos that end up in use are stored
+  let added = 0, updated = 0;
+  const final = [];
+  for (const inc of m.items) {
+    const cur = here.get(inc.id);
+    if (cur) { final.push(mergeItem(cur, inc)); updated++; } else { final.push(normalize(inc)); added++; }
+  }
+  // small fixes to items that may already be on the phone (e.g. a size filled in later); skipped if the item isn't here
+  for (const p of m.patches || []) {
+    const cur = here.get(p.id);
+    if (!cur || final.some(i => i.id === p.id)) continue;
+    final.push(mergeItem(cur, p.fields || {}, { force: true }));
+    updated++;
+  }
+  const used = new Set(final.flatMap(i => [...i.photoIds, i.fit?.cutoutId].filter(Boolean)));
+
+  const metas = (m.photos || []).filter(p => mode === 'replace' || used.has(p.id));
   let done = 0;
   for (const p of metas) {
     const full = await zip.read(`photos/${p.id}.jpg`);
@@ -1505,11 +1561,11 @@ async function importBackup(file, mode, onProgress = () => {}) {
     let thumb = await zip.read(`thumbs/${p.id}.jpg`);
     if (!thumb) thumb = full;
     await db.put('photos', { id: p.id, itemId: p.itemId, type: p.type || 'image/jpeg', data: full.buffer.slice(full.byteOffset, full.byteOffset + full.byteLength) });
-    await db.put('thumbs', { id: p.id, itemId: p.itemId, type: p.type || 'image/jpeg', data: thumb.buffer.slice(thumb.byteOffset, thumb.byteOffset + thumb.byteLength) });
+    await db.put('thumbs', { id: p.id, itemId: p.itemId, type: p.thumbType || p.type || 'image/jpeg', data: thumb.buffer.slice(thumb.byteOffset, thumb.byteOffset + thumb.byteLength) });
     done++;
     if (done % 10 === 0) onProgress(`Restoring photos… ${done}/${metas.length}`);
   }
-  await db.putMany('items', m.items.map(i => normalize(i)));
+  await db.putMany('items', final);
 
   const s = m.settings || {};
   const merged = { ...state.settings };
@@ -1518,23 +1574,31 @@ async function importBackup(file, mode, onProgress = () => {}) {
   for (const [g, list] of Object.entries(s.customTypes || {})) {
     merged.customTypes[g] = [...new Set([...(merged.customTypes[g] || []), ...list])];
   }
-state.settings = merged;
-await saveSettings();
-// outfits: same id is updated, others are added; "you, for try-on" only if this phone has none (or replacing)
-const incoming = Array.isArray(m.outfits) ? m.outfits : [];
-if (mode === 'replace') looks.outfits = incoming;
-else {
-  const byKey = new Map(looks.outfits.map(o => [o.id, o]));
-  incoming.forEach(o => byKey.set(o.id, o));
-  looks.outfits = [...byKey.values()];
-}
-await saveOutfits();
-if (m.me && (mode === 'replace' || !looks.me)) await saveMe(m.me);
-else if (mode === 'replace' && !m.me && looks.me) { looks.me = null; await db.del('kv', 'me'); }
+  state.settings = merged;
+  await saveSettings();
+
+  // outfits: a backup updates outfits with the same id; an import from the sheet only adds ones not here yet
+  const incoming = Array.isArray(m.outfits) ? m.outfits : [];
+  let outfitsAdded = 0;
+  if (mode === 'replace') looks.outfits = incoming;
+  else {
+    const byKey = new Map(looks.outfits.map(o => [o.id, o]));
+    incoming.forEach(o => {
+      if (byKey.has(o.id) && m.kind === 'update') return;
+      if (!byKey.has(o.id)) outfitsAdded++;
+      byKey.set(o.id, o);
+    });
+    looks.outfits = [...byKey.values()];
+  }
+  await saveOutfits();
+  // "you, for try-on" only if this phone has none (or replacing)
+  if (m.me && (mode === 'replace' || !looks.me)) await saveMe(m.me);
+  else if (mode === 'replace' && !m.me && looks.me) { looks.me = null; await db.del('kv', 'me'); }
+
   resetPhotoCache();
   await load();
   await loadLooks();
-  return { items: m.items.length, photos: done, exportedAt: m.exportedAt };
+  return { items: m.items.length, added, updated, outfits: outfitsAdded, photos: done, exportedAt: m.exportedAt };
 }
 
 return { exportBackup, importBackup };
@@ -1901,7 +1965,11 @@ function place(item, img, lines, me) {
   if (where) notes.push({ id: item.id, text: `${displayName(item)}: ${lengthUsed ? `${len} cm long, ends` : 'ends about'} ${where}` });
   notes.push(...fitNotes(item, me));
 
-  const k0 = T[0].hw / S[0].hw;
+  // Width follows the body's width, but never far from the height scale: a model photographed at an angle has
+  // shoulders close together, which would otherwise stretch the garment sideways.
+  const n = S.length - 1;
+  const ky = n > 0 && S[n].y - S[0].y > 4 ? (T[n].y - T[0].y) / (S[n].y - S[0].y) : T[0].hw / S[0].hw;
+  const k0 = Math.min(ky * 1.35, Math.max(ky * 0.75, T[0].hw / S[0].hw));
   const strips = [];
   const step = Math.max(1, Math.round(sh / 450));
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -1910,7 +1978,7 @@ function place(item, img, lines, me) {
     const t0 = mapY(y), t1 = mapY(y1), tm = mapY(ym);
     const sCx = lerpLv(S, ym, 'cx'), sHw = lerpLv(S, ym, 'hw');
     const tCx = lerpLv(T, tm, 'cx'), tHw = lerpLv(T, tm, 'hw');
-    const kx = Math.min(k0 * 1.45, Math.max(k0 * 0.7, tHw / sHw));
+    const kx = Math.min(k0 * 1.45, ky * 1.6, Math.max(k0 * 0.7, ky * 0.6, tHw / sHw));
     const dx = tCx - sCx * kx;
     const r = [0, y, sw, y1 - y, dx, t0, sw * kx, t1 - t0 + 0.75];
     strips.push(r);
@@ -2493,7 +2561,7 @@ const { state, byId, displayName, sourceLabel, washEveryOf, costPerWear, saveIte
 const { GROUP, ATTRS, MEASURES, WASH_STATES, siteFromUrl } = __m['js/taxonomy.js'];
 const { h, mount, icon, navigate, goBack, openSheet, confirmDialog, choose, askText, toast, swatch, fmtDate, relDays, money, fromCm, plural, refresh, thumbEl } = __m['js/ui.js'];
 const { wearOn, unwear, washTo, retireFlow, restoreItems, moveFlow, act } = __m['js/actions.js'];
-const { outfitsWith, outfitName, pickedItems } = __m['js/looks.js'];
+const { outfitsWith, outfitName, pickedItems, setPieces } = __m['js/looks.js'];
 
 function renderItem(root, id) {
   const i = byId(id);
@@ -2514,12 +2582,13 @@ function renderItem(root, id) {
     gallery(i),
     h('div', { class: 'item-head' },
       h('h1', {}, displayName(i)),
-      h('p', { class: 'muted' }, [g?.label, i.type, i.brand, i.size && `Size ${i.size}`].filter(Boolean).join(' · '))),
+      h('p', { class: 'muted' }, [i.code, g?.label, i.type, i.brand, i.size && `Size ${i.size}`].filter(Boolean).join(' · '))),
     retired ? h('div', { class: 'banner warn' }, icon('archive', 18),
       h('div', { class: 'banner-text' }, h('strong', {}, `Retired: ${i.retired?.reason || ''}`), h('span', {}, [i.retired?.date && fmtDate(i.retired.date), i.retired?.note].filter(Boolean).join(' · '))),
       h('div', { class: 'banner-actions' }, h('button', { class: 'btn small primary', type: 'button', onclick: () => restoreItems([i]) }, 'Restore'))) : null,
     retired ? null : wearCard(i),
     retired ? null : tryCard(i),
+    setCard(i),
     retired ? null : flagsCard(i),
     locationCard(i),
     detailsCard(i),
@@ -2632,6 +2701,21 @@ function tryCard(i) {
       h('div', { class: 'strip' }, outfits.map(o => h('button', { class: 'mini-card', type: 'button', onclick: () => navigate('#/outfit/' + o.id) },
         h('div', { class: 'mini-collage' }, pickedItems(o.pick).slice(0, 4).map(x => thumbEl(x, 'collage-img'))),
         h('span', { class: 'mini-name' }, outfitName(o)))))) : null);
+}
+
+// Sets / co-ords: the other pieces, and wearing them together. Each piece is still its own item to mix freely.
+function setCard(i) {
+  if (!i.set) return null;
+  const others = setPieces(i.set).filter(x => x.id !== i.id);
+  return h('section', { class: 'card-box' },
+    h('h3', {}, 'Part of a set'),
+    h('p', { class: 'muted small' }, `${i.set}: ${plural(others.length + 1, 'piece')}. Wear them together, or mix this piece with your other clothes.`),
+    others.length ? h('div', { class: 'strip' }, others.map(x => h('button', { class: 'mini-card', type: 'button', onclick: () => navigate('#/item/' + x.id) },
+      h('div', { class: 'mini-collage' }, thumbEl(x, 'collage-img')),
+      h('span', { class: 'mini-name' }, displayName(x))))) : null,
+    h('div', { class: 'row gap8 wrap mt8' },
+      others.length ? h('button', { class: 'btn small', type: 'button', onclick: () => navigate('#/outfit/new?set=' + encodeURIComponent(i.set)) }, icon('person', 16), 'Wear the whole set') : null,
+      h('button', { class: 'link-btn small', type: 'button', onclick: () => { state.ui.q = i.set; state.ui.filters = {}; state.ui.view = 'all'; navigate('#/'); } }, 'Show the set in the closet')));
 }
 
 function flagsCard(i) {
@@ -3032,6 +3116,11 @@ function renderEdit(root, id) {
   const priceInput = bind(h('input', { class: 'input narrow', type: 'number', min: 0, inputmode: 'numeric', value: draft.price ?? '', placeholder: '₹' }), v => { draft.price = v === '' ? null : Math.max(0, Number(v)); });
   const brandInput = bind(h('input', { class: 'input', type: 'text', value: draft.brand, list: 'dl-brand', autocomplete: 'off', placeholder: 'e.g. Libas, H&M, local' }), v => { draft.brand = v; nameInput.placeholder = displayName({ ...draft, name: '' }); });
 
+  // ---------- set & sheet id ----------
+  const setNames = distinct(i => i.set);
+  const setInput = bind(h('input', { class: 'input', type: 'text', value: draft.set || '', list: 'dl-set', autocomplete: 'off', placeholder: 'e.g. Pink crepe top & palazzo set' }), v => { draft.set = v; });
+  const codeInput = bind(h('input', { class: 'input narrow', type: 'text', value: draft.code || '', autocomplete: 'off', placeholder: 'W016' }), v => { draft.code = v; });
+
   // ---------- location ----------
   const locs = distinct(i => i.location);
   const locInput = bind(h('input', { class: 'input', type: 'text', value: draft.location, list: 'dl-loc', autocomplete: 'off', placeholder: 'e.g. Bedroom cupboard, top shelf left' }), v => { draft.location = v; });
@@ -3138,6 +3227,10 @@ function renderEdit(root, id) {
     h('details', { class: 'form-section collapsible', open: Object.keys(draft.measurements).length ? true : null },
       h('summary', {}, h('h2', {}, 'Measurements'), h('span', { class: 'muted small' }, 'optional, used later for “how it looks on me”')),
       measuresBox),
+    section('Set & sheet ID',
+      field('Part of a set', h('div', {}, setInput, h('datalist', { id: 'dl-set' }, setNames.map(v => h('option', { value: v })))),
+        'For a co-ord, suit or lehenga set: give every piece the same set name. Each piece stays its own item, so you can also wear it with other clothes.'),
+      field('Sheet ID', codeInput, 'Optional: the row ID from your wardrobe sheet, e.g. W016.')),
     section('Notes', notes),
     h('div', { class: 'form-foot' }, isNew ? null : h('button', { class: 'btn', type: 'button', onclick: () => goBack('#/item/' + draft.id) }, 'Cancel'), nextBtn, saveBtn),
   );
@@ -3159,6 +3252,8 @@ function renderEdit(root, id) {
       draft.brand = draft.brand.trim();
       draft.size = draft.size.trim();
       draft.location = draft.location.trim();
+      draft.set = (draft.set || '').trim();
+      draft.code = (draft.code || '').trim();
       draft.source.url = (draft.source.url || '').trim();
       if (draft.source.url && !draft.source.site) draft.source.site = siteFromUrl(draft.source.url);
       if (draft.wears < (draft.wearLog?.length || 0)) {
@@ -3399,7 +3494,7 @@ const { h, mount, icon, navigate, choose, confirmDialog, askText, toast, chipGro
 const { exportBackup, importBackup } = __m['js/backup.js'];
 const { looks } = __m['js/looks.js'];
 
-const APP_VERSION = '1.1 · Outfits & try-on';
+const APP_VERSION = '1.2 · Sets & sheet import';
 
 function renderSettings(root) {
   const s = state.settings;
@@ -3413,7 +3508,7 @@ function renderSettings(root) {
     fileInput.value = '';
     if (!file) return;
     const mode = await choose('Restore backup', [
-      { label: 'Add to what’s on this phone', value: 'merge', icon: 'plus', hint: 'Items with the same id are updated' },
+      { label: 'Add to what’s on this phone', value: 'merge', icon: 'plus', hint: 'New clothes are added. Clothes already here get the new details and photos, and keep their wears, wash state and condition.' },
       { label: 'Replace everything on this phone', value: 'replace', icon: 'restore', danger: true, hint: 'Current items and photos are deleted first' },
     ], { message: `File: ${file.name} (${(file.size / 1048576).toFixed(1)} MB)` });
     if (!mode) return;
@@ -3424,7 +3519,9 @@ function renderSettings(root) {
     try {
       toast('Restoring…', { duration: 60000 });
       const r = await importBackup(file, mode, msg => toast(msg, { duration: 60000 }));
-      toast(`Restored ${plural(r.items, 'item')} and ${plural(r.photos, 'photo')}`);
+      toast(mode === 'merge'
+        ? `Added ${plural(r.added, 'item')}, updated ${r.updated}, ${plural(r.photos, 'photo')}${r.outfits ? `, ${plural(r.outfits, 'set outfit')}` : ''}`
+        : `Restored ${plural(r.items, 'item')} and ${plural(r.photos, 'photo')}`, { duration: 5000 });
       refresh();
     } catch (e) {
       console.error(e);
@@ -3617,7 +3714,7 @@ __m['js/views/outfit.js'] = (() => {
 // Outfit builder: pick a piece for each slot (layer, top, dress, bottom, shoes, bag…) and see it on you.
 const { state, byId, displayName, isReady, todayISO, thumbUrl, saveItems, addWear } = __m['js/store.js'];
 const { OCCASIONS, WASH_LABEL } = __m['js/taxonomy.js'];
-const { looks, SLOTS, slotOf, candidates, emptyPick, newOutfit, setSlot, pickFor, pickedItems, slotItemIds, outfitName, autoName, saveOutfit, deleteOutfit, addOutfitWear, shufflePick, meReady } = __m['js/looks.js'];
+const { looks, SLOTS, slotOf, candidates, emptyPick, newOutfit, setSlot, pickFor, pickedItems, slotItemIds, outfitName, autoName, saveOutfit, deleteOutfit, addOutfitWear, shufflePick, meReady, setPieces, pickForItems } = __m['js/looks.js'];
 const { prepareBase, buildLayers, composite, hitTest, loadImage } = __m['js/tryon.js'];
 const { h, mount, icon, navigate, goBack, toast, openSheet, confirmDialog, choose, chipGroup, thumbEl, setLeaveGuard, refresh, plural, relDays } = __m['js/ui.js'];
 
@@ -3629,9 +3726,12 @@ function renderOutfit(root, id, params) {
     return;
   }
   const startItem = params.get('item') ? byId(params.get('item')) : null;
-  const o = existing ? structuredClone(existing) : newOutfit(startItem ? pickFor(startItem) : emptyPick());
+  const startSet = params.get('set') ? setPieces(params.get('set')) : [];
+  const o = existing ? structuredClone(existing)
+    : newOutfit(startSet.length ? pickForItems(startSet) : startItem ? pickFor(startItem) : emptyPick());
+  if (!existing && startSet.length) o.name = params.get('set');
   if (!existing && params.get('shuffle')) o.pick = shufflePick(o.pick);
-  const pinned = new Set(startItem ? [slotOf(startItem)] : []);
+  const pinned = new Set(startSet.length ? startSet.map(slotOf) : startItem ? [slotOf(startItem)] : []);
   let dirty = false;
   const isNew = !existing;
   let mode = state.ui.outfitMode || 'me';           // 'me' | 'flat'
